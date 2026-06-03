@@ -1,0 +1,12 @@
+timestamp,model,tokens_in,tokens_out,endpoint,session_id,cost
+2026-06-03T10:00:00Z,gpt-4,5000,500,/v1/chat/completions,agent_001,0.24
+2026-06-03T10:01:00Z,gpt-4,5100,30,/v1/chat/completions,agent_001,0.16
+2026-06-03T10:02:00Z,gpt-4,5050,25,/v1/chat/completions,agent_001,0.16
+2026-06-03T10:03:00Z,gpt-4,5200,28,/v1/chat/completions,agent_001,0.16
+2026-06-03T10:04:00Z,gpt-4,5150,35,/v1/chat/completions,agent_001,0.16
+2026-06-03T10:05:00Z,gpt-4,5300,32,/v1/chat/completions,agent_001,0.17
+2026-06-03T10:06:00Z,gpt-4,5000,28,/v1/chat/completions,agent_001,0.16
+2026-06-03T10:07:00Z,gpt-4,5100,40,/v1/chat/completions,agent_001,0.16
+2026-06-03T10:08:00Z,gpt-4,5050,35,/v1/chat/completions,agent_001,0.16
+2026-06-03T10:09:00Z,gpt-4,5200,30,/v1/chat/completions,agent_001,0.17
+2026-06-03T10:10:00Z,gpt-3.5-turbo,100,50,/v1/chat/completions,user_002,0.0001

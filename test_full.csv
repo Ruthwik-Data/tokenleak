@@ -1,0 +1,3 @@
+timestamp,model,tokens_in,tokens_out,endpoint,session_id,cost
+2026-06-03T10:00:00Z,gpt-4,1000,500,/v1/chat/completions,sess_001,0.18
+2026-06-03T10:05:00Z,gpt-3.5-turbo,500,200,/v1/chat/completions,sess_002,

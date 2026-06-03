@@ -1,0 +1,6 @@
+timestamp,provider,model,endpoint,user_id,session_id,trace_id,prompt_tokens,completion_tokens,total_tokens,cost_usd,latency_ms,status
+2026-06-02T10:00:00Z,openai,gpt-3.5-turbo,/v1/chat/completions,user_001,prev_001,prev_trace_001,100,50,150,0.00015,200,success
+2026-06-02T10:05:00Z,openai,gpt-3.5-turbo,/v1/chat/completions,user_001,prev_001,prev_trace_002,120,60,180,0.00018,220,success
+2026-06-02T10:10:00Z,openai,gpt-3.5-turbo,/v1/chat/completions,user_002,prev_002,prev_trace_003,150,75,225,0.00023,240,success
+2026-06-02T10:15:00Z,openai,gpt-3.5-turbo,/v1/embeddings,user_003,prev_003,prev_trace_004,300,0,300,0.00005,120,success
+2026-06-02T10:20:00Z,anthropic,claude-3-sonnet,/v1/chat/completions,user_004,prev_004,prev_trace_005,200,100,300,0.001,300,success

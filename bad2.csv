@@ -1,0 +1,2 @@
+model,endpoint,tokens_in,tokens_out
+gpt-4,/v1/chat/completions,100,50
