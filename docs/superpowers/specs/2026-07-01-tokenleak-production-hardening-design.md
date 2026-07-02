@@ -33,7 +33,7 @@ tokenleak/
 │   ├── cli.py              # Click commands (moved), --pricing option
 │   ├── report.py           # print_report extracted out of cli.py
 │   ├── pricing.py          # load/resolve pricing, unknown-model warning
-│   └── data/pricing.json   # bundled 2026 rates
+│   └── data/pricing.json   # bundled 2026 rates (per-1M tokens, dated + sourced)
 ├── tests/
 │   ├── conftest.py
 │   ├── fixtures/           # small representative CSVs (from old root samples)
@@ -54,9 +54,16 @@ tokenleak/
 
 ## Components
 
-### `pricing.py`
-- `load_pricing(path: str | None) -> dict` — loads bundled `data/pricing.json`; if `path` given, loads user file (overrides/extends).
-- `get_cost(model, tokens_in, tokens_out, pricing) -> tuple[float, bool]` — returns `(cost, is_estimated)`. Prefix-match model name against the table (preserving current `key in model.lower()` matching). On no match, use documented fallback rate and flag `is_estimated=True`.
+### `pricing.py` and `data/pricing.json` — 2026 credibility (hard requirement)
+A cost tool shipped in 2026 must reflect 2026 models and 2026 rates; stale prices produce confidently-wrong verdicts, which is worse than no tool. Requirements:
+- **Unit:** prices stored **per 1M tokens** (2026 industry convention — copy/paste directly from provider pricing pages). `get_cost` divides by 1_000_000.
+- **Provenance:** `pricing.json` carries top-level `"_meta": {"last_updated": "2026-07-01", "sources": {...}}` so the numbers are auditable and staleness is visible.
+- **Sourced, not guessed:** Anthropic rates taken from the versioned claude-api reference (Opus 4.8/4.7/4.6 = $5/$25; Sonnet 5 = $3/$15, intro $2/$10 through 2026-08-31; Sonnet 4.6 = $3/$15; Haiku 4.5 = $1/$5; Fable 5 = $10/$50). OpenAI + Google/Gemini rates pulled from their official pricing pages at implementation time (WebSearch/WebFetch) — no rates written from memory.
+- **2026 model coverage:** current families — Claude 4.x/5 (above), OpenAI GPT-4o / GPT-4.1 / o-series / GPT-5-tier as published, Gemini 2.x — not the retired 2024 GPT-4/GPT-3.5/Claude-3 table. Legacy IDs may remain as aliases so old CSVs still resolve.
+
+Functions:
+- `load_pricing(path: str | None) -> dict` — loads bundled `data/pricing.json`; if `path` given, merges/overrides with the user file.
+- `get_cost(model, tokens_in, tokens_out, pricing) -> tuple[float, bool]` — returns `(cost, is_estimated)`. Prefix-match model name (preserving current `key in model.lower()` matching). On no match, use a documented fallback rate and flag `is_estimated=True`.
 - Unknown-model warnings collected and surfaced once in the report (not per row).
 
 ### `analyzer.py`
@@ -102,6 +109,6 @@ Live API pull (still CSV-in), web dashboard, additional providers beyond the ref
 
 1. `pip install -e .` then `tokenleak analyze <csv>` runs from any directory.
 2. `pytest` green locally and in CI across 3.10/3.11/3.12; `ruff check` clean.
-3. Pricing loaded from `pricing.json`; `--pricing` override works; unknown model produces a visible warning, not a silent GPT-4 guess.
+3. Pricing loaded from `pricing.json` (per-1M, 2026 rates, `_meta` provenance, current Claude/OpenAI/Gemini families sourced not guessed); `--pricing` override works; unknown model produces a visible warning, not a silent GPT-4 guess.
 4. Repo root free of stray CSVs/output dirs; LICENSE + README + CHANGELOG present.
 5. `python -m build` + `twine check` pass; publish workflow present (first publish done by user).
