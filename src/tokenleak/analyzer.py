@@ -26,8 +26,14 @@ def validate_csv_columns(headers: list[str]) -> list[str]:
 
 
 def normalize_columns(record: dict) -> dict:
-    """Normalize column names to internal format."""
+    """Normalize column names to internal format.
+
+    A real ``session_id`` always wins; ``trace_id``/``request_id`` only fill
+    ``session_id`` when no explicit session column is present. (Otherwise a
+    per-row trace id would clobber the session and defeat loop detection.)
+    """
     normalized = {}
+    trace_fallback = None
     for key, value in record.items():
         key_lower = key.lower()
 
@@ -37,11 +43,14 @@ def normalize_columns(record: dict) -> dict:
         elif key_lower in ("completion_tokens", "output_tokens"):
             normalized["tokens_out"] = value
         elif key_lower in ("trace_id", "request_id"):
-            normalized["session_id"] = value
+            trace_fallback = value
         elif key_lower in ("cost_usd", "cost"):
             normalized["cost"] = value
         else:
             normalized[key] = value
+
+    if not normalized.get("session_id") and trace_fallback is not None:
+        normalized["session_id"] = trace_fallback
 
     return normalized
 
