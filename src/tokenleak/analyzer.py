@@ -61,9 +61,9 @@ def load_csv(filepath: str, pricing: dict | None = None) -> list[dict]:
         missing = validate_csv_columns(reader.fieldnames)
         if missing:
             raise ValueError(
-                f"Missing required columns: model, endpoint, "
-                f"prompt_tokens/tokens_in, completion_tokens/tokens_out, "
-                f"session_id/trace_id"
+                "Missing required columns: model, endpoint, "
+                "prompt_tokens/tokens_in, completion_tokens/tokens_out, "
+                "session_id/trace_id"
             )
 
         for row in reader:
