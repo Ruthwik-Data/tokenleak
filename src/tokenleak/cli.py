@@ -1,9 +1,31 @@
 import os
+import tempfile
 
 import click
 
 from tokenleak.analyzer import analyze, compare as compare_analysis, load_csv, normalize_csv
+from tokenleak.pricing import load_pricing
 from tokenleak.report import print_report
+
+_pricing_option = click.option(
+    "--pricing",
+    "pricing_path",
+    type=click.Path(exists=True),
+    default=None,
+    help="Custom pricing JSON (overrides/extends bundled rates)",
+)
+
+
+def _run(fn):
+    """Run a command body with shared error handling and exit codes."""
+    try:
+        fn()
+    except FileNotFoundError as e:
+        click.echo(f"Error: File not found - {e}", err=True)
+        raise SystemExit(1)
+    except ValueError as e:
+        click.echo(f"Error: {e}", err=True)
+        raise SystemExit(1)
 
 
 @click.command()
@@ -20,36 +42,23 @@ from tokenleak.report import print_report
     help="Output file path (default: stdout)",
     default=None,
 )
-def analyze_command(input_csv: str, compare: str, out: str):
+@_pricing_option
+def analyze_command(input_csv: str, compare: str, out: str, pricing_path: str):
     """Analyze token usage and cost from CSV file.
 
     Example:
       tokenleak analyze usage.csv --compare previous.csv --out reports/report.txt
     """
-    try:
-        # Load current data
-        records = load_csv(input_csv)
-        current = analyze(records)
 
-        # Compare with previous if provided
+    def body():
+        pricing = load_pricing(pricing_path)
+        current = analyze(load_csv(input_csv, pricing))
         comparison = None
         if compare:
-            prev_records = load_csv(compare)
-            prev_analysis = analyze(prev_records)
-            comparison = compare_analysis(current, prev_analysis)
-
-        # Print report
+            comparison = compare_analysis(current, analyze(load_csv(compare, pricing)))
         print_report(current, comparison, out)
 
-    except FileNotFoundError as e:
-        click.echo(f"Error: File not found - {e}", err=True)
-        exit(1)
-    except ValueError as e:
-        click.echo(f"Error: {e}", err=True)
-        exit(1)
-    except Exception as e:
-        click.echo(f"Error: {e}", err=True)
-        exit(1)
+    _run(body)
 
 
 @click.command()
@@ -66,7 +75,8 @@ def analyze_command(input_csv: str, compare: str, out: str):
     help="Output directory (default: stdout)",
     default=None,
 )
-def analyze_real_command(input_csv: str, compare: str, out: str):
+@_pricing_option
+def analyze_real_command(input_csv: str, compare: str, out: str, pricing_path: str):
     """Analyze real usage data (auto-detects format, normalizes, analyzes).
 
     Supports OpenAI-style, generic app logs, or TokenLeak native format.
@@ -74,50 +84,37 @@ def analyze_real_command(input_csv: str, compare: str, out: str):
     Example:
       tokenleak analyze-real raw_usage.csv --compare raw_previous.csv --out reports/
     """
-    try:
-        # Create output directory
-        output_dir = out or "."
-        if out:
-            os.makedirs(output_dir, exist_ok=True)
 
-        # Normalize input files
-        normalized_current = os.path.join(output_dir, "normalized_current.csv")
-        normalized_previous = os.path.join(output_dir, "normalized_previous.csv")
+    def body():
+        pricing = load_pricing(pricing_path)
+        # When --out is given, normalized files persist there; otherwise use a
+        # throwaway temp dir so stdout mode leaves nothing behind.
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = out or tmp
+            if out:
+                os.makedirs(out_dir, exist_ok=True)
 
-        click.echo(f"Normalizing {input_csv}...")
-        normalize_csv(input_csv, normalized_current)
+            normalized_current = os.path.join(out_dir, "normalized_current.csv")
+            click.echo(f"Normalizing {input_csv}...")
+            normalize_csv(input_csv, normalized_current)
 
-        if compare:
-            click.echo(f"Normalizing {compare}...")
-            normalize_csv(compare, normalized_previous)
-        else:
             normalized_previous = None
+            if compare:
+                normalized_previous = os.path.join(out_dir, "normalized_previous.csv")
+                click.echo(f"Normalizing {compare}...")
+                normalize_csv(compare, normalized_previous)
 
-        # Run analysis on normalized files
-        records = load_csv(normalized_current)
-        current = analyze(records)
+            current = analyze(load_csv(normalized_current, pricing))
+            comparison = None
+            if normalized_previous:
+                comparison = compare_analysis(
+                    current, analyze(load_csv(normalized_previous, pricing))
+                )
 
-        comparison = None
-        if normalized_previous:
-            prev_records = load_csv(normalized_previous)
-            prev_analysis = analyze(prev_records)
-            comparison = compare_analysis(current, prev_analysis)
+            report_path = os.path.join(out_dir, "analysis.txt") if out else None
+            print_report(current, comparison, report_path)
 
-        # Generate report path
-        report_path = os.path.join(output_dir, "analysis.txt") if out else None
-
-        # Print report
-        print_report(current, comparison, report_path)
-
-    except FileNotFoundError as e:
-        click.echo(f"Error: File not found - {e}", err=True)
-        exit(1)
-    except ValueError as e:
-        click.echo(f"Error: {e}", err=True)
-        exit(1)
-    except Exception as e:
-        click.echo(f"Error: {e}", err=True)
-        exit(1)
+    _run(body)
 
 
 @click.group()
