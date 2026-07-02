@@ -1,0 +1,7 @@
+timestamp,model,route,user,session,prompt_tokens,completion_tokens,cost
+2026-06-03T10:00:00Z,gpt-4,/api/chat,user_001,sess_001,1500,500,0.0585
+2026-06-03T10:10:00Z,gpt-3.5-turbo,/api/search,user_002,sess_002,800,300,0.0003
+2026-06-03T10:20:00Z,gpt-4,/api/chat,user_001,sess_001,2000,600,0.0810
+2026-06-03T10:30:00Z,gpt-4,/api/analyze,user_003,sess_003,8000,1000,0.2700
+2026-06-03T10:40:00Z,gpt-3.5-turbo,/api/complete,user_004,sess_004,600,200,0.0002
+2026-06-03T10:50:00Z,gpt-4,/api/chat,user_001,sess_001,3000,700,0.1050

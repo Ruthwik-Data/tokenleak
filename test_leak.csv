@@ -1,7 +1,0 @@
-timestamp,provider,model,endpoint,user_id,session_id,trace_id,prompt_tokens,completion_tokens,total_tokens,cost_usd,latency_ms,status
-2026-06-03,openai,gpt-4,/agent/research,u1,sess_loop,t1,5000,100,5100,0.16,1200,success
-2026-06-03,openai,gpt-4,/agent/research,u1,sess_loop,t2,5100,95,5195,0.16,1210,success
-2026-06-03,openai,gpt-4,/agent/research,u1,sess_loop,t3,5200,90,5290,0.16,1220,success
-2026-06-03,openai,gpt-4,/agent/research,u1,sess_loop,t4,5300,85,5385,0.16,1230,success
-2026-06-03,openai,gpt-4,/agent/research,u1,sess_loop,t5,5400,80,5480,0.17,1240,success
-2026-06-03,openai,gpt-4,/agent/research,u1,sess_loop,t6,5500,75,5575,0.17,1250,success
