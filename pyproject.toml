@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tokenleak"
+version = "0.1.0"
+description = "Find the bugs behind your LLM bill spikes."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Ruthvik" }]
+keywords = ["llm", "cost", "observability", "tokens", "cli"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Environment :: Console",
+]
+dependencies = ["click>=8.1"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.5"]
+
+[project.scripts]
+tokenleak = "tokenleak.cli:cli"
+
+[project.urls]
+Homepage = "https://github.com/Ruthwik-Data/tokenleak"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tokenleak"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,6 +1,6 @@
 import click
 import os
-from analyzer import load_csv, analyze, compare as compare_analysis, get_recommendations, normalize_csv
+from tokenleak.analyzer import load_csv, analyze, compare as compare_analysis, get_recommendations, normalize_csv
 
 
 def format_currency(value: float) -> str:
