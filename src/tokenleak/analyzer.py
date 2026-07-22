@@ -1,26 +1,7 @@
 import csv
 from collections import defaultdict
-from datetime import datetime
 
-# OpenAI pricing (2024)
-PRICING = {
-    "gpt-4-turbo": {"input": 0.01, "output": 0.03},
-    "gpt-4": {"input": 0.03, "output": 0.06},
-    "gpt-3.5-turbo": {"input": 0.0005, "output": 0.0015},
-    "gpt-3.5": {"input": 0.0005, "output": 0.0015},
-    "claude-3-opus": {"input": 0.015, "output": 0.075},
-    "claude-3-sonnet": {"input": 0.003, "output": 0.015},
-    "claude-3-haiku": {"input": 0.00025, "output": 0.00125},
-}
-
-
-def get_cost(model: str, tokens_in: int, tokens_out: int) -> float:
-    """Calculate cost based on model and tokens."""
-    for key, pricing in PRICING.items():
-        if key in model.lower():
-            return (tokens_in * pricing["input"] + tokens_out * pricing["output"]) / 1000
-    # Default fallback
-    return (tokens_in * 0.01 + tokens_out * 0.03) / 1000
+from tokenleak.pricing import get_cost, load_pricing
 
 
 def validate_csv_columns(headers: list[str]) -> list[str]:
@@ -45,8 +26,14 @@ def validate_csv_columns(headers: list[str]) -> list[str]:
 
 
 def normalize_columns(record: dict) -> dict:
-    """Normalize column names to internal format."""
+    """Normalize column names to internal format.
+
+    A real ``session_id`` always wins; ``trace_id``/``request_id`` only fill
+    ``session_id`` when no explicit session column is present. (Otherwise a
+    per-row trace id would clobber the session and defeat loop detection.)
+    """
     normalized = {}
+    trace_fallback = None
     for key, value in record.items():
         key_lower = key.lower()
 
@@ -56,17 +43,22 @@ def normalize_columns(record: dict) -> dict:
         elif key_lower in ("completion_tokens", "output_tokens"):
             normalized["tokens_out"] = value
         elif key_lower in ("trace_id", "request_id"):
-            normalized["session_id"] = value
+            trace_fallback = value
         elif key_lower in ("cost_usd", "cost"):
             normalized["cost"] = value
         else:
             normalized[key] = value
 
+    if not normalized.get("session_id") and trace_fallback is not None:
+        normalized["session_id"] = trace_fallback
+
     return normalized
 
 
-def load_csv(filepath: str) -> list[dict]:
+def load_csv(filepath: str, pricing: dict | None = None) -> list[dict]:
     """Load CSV file and return list of records. Validates required columns."""
+    if pricing is None:
+        pricing = load_pricing()
     records = []
     with open(filepath, "r") as f:
         reader = csv.DictReader(f)
@@ -78,9 +70,9 @@ def load_csv(filepath: str) -> list[dict]:
         missing = validate_csv_columns(reader.fieldnames)
         if missing:
             raise ValueError(
-                f"Missing required columns: model, endpoint, "
-                f"prompt_tokens/tokens_in, completion_tokens/tokens_out, "
-                f"session_id/trace_id"
+                "Missing required columns: model, endpoint, "
+                "prompt_tokens/tokens_in, completion_tokens/tokens_out, "
+                "session_id/trace_id"
             )
 
         for row in reader:
@@ -96,9 +88,12 @@ def load_csv(filepath: str) -> list[dict]:
                 tokens_in = int(row.get("tokens_in", 0) or 0)
                 tokens_out = int(row.get("tokens_out", 0) or 0)
                 model = row.get("model", "unknown")
-                row["cost"] = str(get_cost(model, tokens_in, tokens_out))
+                cost, estimated = get_cost(model, tokens_in, tokens_out, pricing)
+                row["cost"] = str(cost)
+                row["_cost_estimated"] = estimated
             else:
                 row["cost"] = str(float(row["cost"]))
+                row["_cost_estimated"] = False
 
             records.append(row)
     return records
@@ -118,6 +113,7 @@ def analyze(records: list[dict]) -> dict:
     by_endpoint = defaultdict(float)
     by_session = defaultdict(float)
     loop_suspects = defaultdict(int)
+    estimated_models = set()
 
     for record in records:
         cost = float(record.get("cost", 0))
@@ -131,6 +127,9 @@ def analyze(records: list[dict]) -> dict:
         by_endpoint[endpoint] += cost
         by_session[session_id] += cost
 
+        if record.get("_cost_estimated"):
+            estimated_models.add(model)
+
         # Detect loops: same session, small output (agent looping)
         if tokens_out < 100 and tokens_in > 500:
             loop_suspects[session_id] += 1
@@ -140,10 +139,11 @@ def analyze(records: list[dict]) -> dict:
         "total_tokens_in": total_tokens_in,
         "total_tokens_out": total_tokens_out,
         "record_count": len(records),
-        "by_model": dict(sorted(by_model.items(), key=lambda x: x[1], reverse=True)),
+        "by_model": dict(sorted(by_model.items(), key=lambda x: x[1], reverse=True)[:10]),
         "by_endpoint": dict(sorted(by_endpoint.items(), key=lambda x: x[1], reverse=True)[:10]),
         "by_session": dict(sorted(by_session.items(), key=lambda x: x[1], reverse=True)[:10]),
         "loop_suspects": dict(sorted(loop_suspects.items(), key=lambda x: x[1], reverse=True)[:5]),
+        "estimated_models": sorted(estimated_models),
     }
 
 

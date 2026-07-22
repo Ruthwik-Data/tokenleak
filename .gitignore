@@ -4,3 +4,13 @@ __pycache__/
 .env.*
 reports/
 .DS_Store
+
+# build artifacts
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# virtualenv
+.venv/

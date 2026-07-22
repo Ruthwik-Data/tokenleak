@@ -1,2 +1,0 @@
-model,endpoint,tokens_in,tokens_out,session_id
-gpt-4,/v1/chat/completions,100,50,
