@@ -3,6 +3,7 @@ import os
 import click
 
 from tokenleak.analyzer import get_recommendations
+from tokenleak.goals.models import GoalResult
 
 
 def format_currency(value: float) -> str:
@@ -144,6 +145,55 @@ def print_report(current: dict, comparison: dict = None, output_path: str = None
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
 
         # Write report
+        with open(output_path, "w") as f:
+            f.write(report)
+        click.echo(f"Report saved to: {output_path}")
+    else:
+        click.echo(report)
+
+
+def print_goal_report(result: GoalResult, output_path: str = None):
+    """Print the TOKENLEAK GOAL report for a GoalResult."""
+    lines = []
+
+    lines.append("TOKENLEAK GOAL")
+    lines.append("-" * 40)
+    lines.append(f"Current cost              {format_currency(result.current_cost)}")
+    if result.target_cost is not None:
+        lines.append(f"Target                    {format_currency(result.target_cost)}")
+        lines.append(f"Reduction needed          {format_currency(result.required_reduction)}")
+        lines.append(f"Required reduction        {format_percent(result.required_reduction_pct)}")
+    lines.append(f"Detected avoidable spend  {format_currency(result.detected_avoidable_cost)}")
+    lines.append(f"STATUS                     {result.status.label}")
+    lines.append("")
+
+    if result.findings:
+        lines.append("TOP OPPORTUNITIES")
+        for i, finding in enumerate(result.findings[:5], 1):
+            title = finding.type.upper().replace("_", " ")
+            lines.append(f"{i}. {title}")
+            lines.append(f"   Estimated saving       {format_currency(finding.estimated_avoidable_cost)}")
+            lines.append(f"   Evidence               {finding.evidence.get('summary', '')}")
+            lines.append(f"   Recommendation         {finding.recommendation}")
+        lines.append("")
+    else:
+        lines.append("No specific savings opportunities detected in this data.")
+        lines.append("")
+
+    lines.append("PROJECTED COST AFTER IDENTIFIED FIXES")
+    lines.append(format_currency(result.projected_cost))
+
+    if result.notes:
+        lines.append("")
+        lines.append("NOTES")
+        for note in result.notes:
+            lines.append(f"  - {note}")
+
+    report = "\n".join(lines)
+    if output_path:
+        if output_path.endswith("/") or os.path.isdir(output_path):
+            output_path = os.path.join(output_path, "goal.txt")
+        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
         with open(output_path, "w") as f:
             f.write(report)
         click.echo(f"Report saved to: {output_path}")

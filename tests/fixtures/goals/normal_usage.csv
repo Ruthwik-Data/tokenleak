@@ -1,0 +1,9 @@
+timestamp,model,endpoint,session_id,tokens_in,tokens_out
+2026-06-01T09:00:00Z,claude-sonnet-5,/v1/chat,sess_01,420,180
+2026-06-01T09:05:00Z,claude-sonnet-5,/v1/chat,sess_02,510,210
+2026-06-01T09:10:00Z,claude-sonnet-5,/v1/chat,sess_03,480,190
+2026-06-01T09:15:00Z,claude-sonnet-5,/v1/chat,sess_04,600,240
+2026-06-01T09:20:00Z,claude-sonnet-5,/v1/chat,sess_05,450,200
+2026-06-01T09:25:00Z,claude-sonnet-5,/v1/chat,sess_06,530,220
+2026-06-01T09:30:00Z,claude-sonnet-5,/v1/chat,sess_07,470,170
+2026-06-01T09:35:00Z,claude-sonnet-5,/v1/chat,sess_08,560,230

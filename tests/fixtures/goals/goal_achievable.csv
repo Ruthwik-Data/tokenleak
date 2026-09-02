@@ -1,0 +1,12 @@
+timestamp,model,endpoint,session_id,tokens_in,tokens_out
+2026-06-01T09:00:00Z,gpt-5-mini,/v1/chat,sess_01,800,300
+2026-06-01T09:05:00Z,gpt-5-mini,/v1/chat,sess_02,800,300
+2026-06-01T09:10:00Z,gpt-5-mini,/v1/chat,sess_03,800,300
+2026-06-01T09:15:00Z,gpt-5-mini,/v1/chat,sess_04,800,300
+2026-06-01T09:20:00Z,gpt-5-mini,/v1/chat,sess_05,800,300
+2026-06-01T09:25:00Z,gpt-5-mini,/v1/chat,sess_06,800,300
+2026-06-01T09:30:00Z,gpt-5.5,/v1/chat,sess_07,4000,1000
+2026-06-01T09:35:00Z,gpt-5.5,/v1/chat,sess_08,4000,1000
+2026-06-01T09:40:00Z,claude-haiku-4-5,/api/agent,sess_loop,700,50
+2026-06-01T09:41:00Z,claude-haiku-4-5,/api/agent,sess_loop,705,48
+2026-06-01T09:42:00Z,claude-haiku-4-5,/api/agent,sess_loop,698,52

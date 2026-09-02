@@ -1,0 +1,17 @@
+timestamp,model,endpoint,session_id,tokens_in,tokens_out
+2026-06-03T09:00:00Z,claude-haiku-4-5,/api/chat,sess_101,600,220
+2026-06-03T09:05:00Z,claude-haiku-4-5,/api/chat,sess_102,650,240
+2026-06-03T09:10:00Z,claude-haiku-4-5,/api/chat,sess_103,700,260
+2026-06-03T09:15:00Z,claude-haiku-4-5,/api/chat,sess_104,750,230
+2026-06-03T09:20:00Z,claude-haiku-4-5,/api/chat,sess_105,800,250
+2026-06-03T09:25:00Z,claude-haiku-4-5,/api/chat,sess_106,850,270
+2026-06-03T09:30:00Z,claude-haiku-4-5,/api/chat,sess_107,700,210
+2026-06-03T09:35:00Z,claude-haiku-4-5,/api/chat,sess_108,900,300
+2026-06-03T09:40:00Z,claude-opus-4-8,/api/analyze,sess_201,38000,300
+2026-06-03T09:45:00Z,claude-opus-4-8,/api/analyze,sess_202,42000,250
+2026-06-03T09:50:00Z,claude-opus-4-8,/api/analyze,sess_203,45000,180
+2026-06-03T09:55:00Z,claude-opus-4-8,/api/analyze,sess_204,36000,220
+2026-06-03T10:00:00Z,claude-opus-4-8,/api/agent,sess_loop,900,60
+2026-06-03T10:01:00Z,claude-opus-4-8,/api/agent,sess_loop,920,55
+2026-06-03T10:02:00Z,claude-opus-4-8,/api/agent,sess_loop,890,65
+2026-06-03T10:03:00Z,claude-opus-4-8,/api/agent,sess_loop,910,58

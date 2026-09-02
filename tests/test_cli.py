@@ -1,5 +1,7 @@
+import json
 import os
 
+import pytest
 from click.testing import CliRunner
 
 from tokenleak.cli import cli
@@ -61,3 +63,65 @@ def test_pricing_override_option(tmp_path):
 def test_missing_file_exits_nonzero():
     result = CliRunner().invoke(cli, ["analyze", "/no/such/file.csv"])
     assert result.exit_code != 0
+
+
+def _write_goal_csv(tmp_path):
+    csv = tmp_path / "u.csv"
+    csv.write_text(
+        "timestamp,model,endpoint,session_id,tokens_in,tokens_out\n"
+        "2026-06-01T00:00:00Z,gpt-5.5,/v1/chat,sess_1,4000,1000\n"
+        "2026-06-01T00:05:00Z,gpt-5-mini,/v1/chat,sess_2,1000,200\n"
+    )
+    return str(csv)
+
+
+def test_goal_requires_a_target(tmp_path):
+    csv = _write_goal_csv(tmp_path)
+    result = CliRunner().invoke(cli, ["goal", csv])
+    assert result.exit_code != 0
+    assert "Provide at least one of" in result.output
+
+
+def test_goal_text_report(tmp_path):
+    csv = _write_goal_csv(tmp_path)
+    result = CliRunner().invoke(cli, ["goal", csv, "--max-cost", "0.01"])
+    assert result.exit_code == 0
+    assert "TOKENLEAK GOAL" in result.output
+    assert "STATUS" in result.output
+    assert "PROJECTED COST AFTER IDENTIFIED FIXES" in result.output
+
+
+def test_goal_json_output(tmp_path):
+    csv = _write_goal_csv(tmp_path)
+    result = CliRunner().invoke(cli, ["goal", csv, "--max-cost", "0.01", "--json"])
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert set(payload) == {
+        "current_cost",
+        "target_cost",
+        "required_reduction",
+        "required_reduction_pct",
+        "detected_avoidable_cost",
+        "status",
+        "projected_cost",
+        "opportunities",
+        "notes",
+    }
+    assert payload["target_cost"] == 0.01
+
+
+def test_goal_target_reduction_option(tmp_path):
+    csv = _write_goal_csv(tmp_path)
+    result = CliRunner().invoke(cli, ["goal", csv, "--target-reduction", "25", "--json"])
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["required_reduction_pct"] == pytest.approx(25.0)
+
+
+def test_goal_out_writes_file(tmp_path):
+    csv = _write_goal_csv(tmp_path)
+    out = tmp_path / "goal.txt"
+    result = CliRunner().invoke(cli, ["goal", csv, "--max-cost", "0.01", "--out", str(out)])
+    assert result.exit_code == 0
+    assert out.exists()
+    assert "TOKENLEAK GOAL" in out.read_text()

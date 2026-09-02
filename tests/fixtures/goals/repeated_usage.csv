@@ -1,0 +1,6 @@
+timestamp,model,endpoint,session_id,tokens_in,tokens_out
+2026-06-01T09:00:00Z,claude-haiku-4-5,/api/agent,sess_baseline,300,200
+2026-06-01T09:05:00Z,claude-haiku-4-5,/api/agent,sess_loop,700,50
+2026-06-01T09:06:00Z,claude-haiku-4-5,/api/agent,sess_loop,705,48
+2026-06-01T09:07:00Z,claude-haiku-4-5,/api/agent,sess_loop,698,52
+2026-06-01T09:08:00Z,claude-haiku-4-5,/api/agent,sess_loop,702,49
