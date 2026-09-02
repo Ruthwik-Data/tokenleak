@@ -20,20 +20,30 @@ def load_pricing(path: str | None = None) -> dict:
     return pricing
 
 
-def get_cost(model: str, tokens_in: int, tokens_out: int, pricing: dict) -> tuple[float, bool]:
-    """Return (cost_usd, is_estimated). Rates are per 1M tokens.
+def model_rate(model: str, pricing: dict) -> dict:
+    """Per-1M input/output rate dict for ``model``.
 
     Model keys are prefix-matched (``key in model``), longest key first so a
     specific version (``gpt-5.5``) is never shadowed by a shorter prefix
-    (``gpt-5``). Falls back to the ``fallback`` rate and flags ``is_estimated``
-    when no key matches.
+    (``gpt-5``). Falls back to ``pricing["fallback"]`` when no key matches.
     """
     model_lower = (model or "").lower()
     for key in sorted(pricing["models"], key=len, reverse=True):
         if key in model_lower:
-            rates = pricing["models"][key]
-            cost = (tokens_in * rates["input"] + tokens_out * rates["output"]) / 1_000_000
-            return cost, False
-    fb = pricing["fallback"]
-    cost = (tokens_in * fb["input"] + tokens_out * fb["output"]) / 1_000_000
-    return cost, True
+            return pricing["models"][key]
+    return pricing["fallback"]
+
+
+def is_known_model(model: str, pricing: dict) -> bool:
+    """True if ``model`` matches a real pricing-table entry (not the fallback)."""
+    model_lower = (model or "").lower()
+    return any(key in model_lower for key in pricing["models"])
+
+
+def get_cost(model: str, tokens_in: int, tokens_out: int, pricing: dict) -> tuple[float, bool]:
+    """Return (cost_usd, is_estimated). Rates are per 1M tokens; is_estimated is
+    True when ``model`` fell back to ``pricing["fallback"]`` rather than a real
+    pricing-table entry."""
+    rate = model_rate(model, pricing)
+    cost = (tokens_in * rate["input"] + tokens_out * rate["output"]) / 1_000_000
+    return cost, not is_known_model(model, pricing)

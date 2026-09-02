@@ -11,6 +11,21 @@
   architecture.
 - Reposition the README around the local AI-debugger-for-wasted-tokens direction, with
   a roadmap.
+- Add `tokenleak inspect` — parses a real Claude Code JSONL session trace and runs
+  deterministic trace-level leak detectors (`retry_storm`, `duplicate_tool_call`,
+  `context_bloat`, `runaway_loop`, `excessive_output`), emitting the same
+  `LeakFinding` schema `goal` uses, with `--json` output.
+- Add `tokenleak.traces` (Claude Code JSONL → normalized `TraceEvent[]`, never raising
+  on a malformed or unrecognized line) and `tokenleak.features` (deterministic,
+  reusable trace feature computation).
+- Add `--export-dataset`/`--redact` to `tokenleak inspect`: writes candidate,
+  unverified fine-tuning examples (JSONL, `human_verified: false`) built from a
+  trace's findings. Documented in the new `docs/DATASET.md`.
+- Extract `model_rate()`/`is_known_model()` into `pricing.py` (previously duplicated
+  inside the goal engine) so both `goal` and `inspect` share one prefix-matching and
+  unknown-model policy.
+- Update `docs/ARCHITECTURE.md` and the README with the trace-ingestion architecture
+  and dataset-preparation workflow.
 
 ## 0.1.0 — 2026-07-02
 - First packaged release: pip-installable CLI with a `tokenleak` console entry point.

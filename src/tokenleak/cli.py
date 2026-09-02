@@ -6,8 +6,10 @@ import click
 
 from tokenleak.analyzer import analyze, compare as compare_analysis, load_csv, normalize_csv
 from tokenleak.goals import evaluate_goal
+from tokenleak.inspect import build_dataset_records, inspect_trace, write_dataset_jsonl
 from tokenleak.pricing import load_pricing
-from tokenleak.report import print_goal_report, print_report
+from tokenleak.report import print_goal_report, print_inspect_report, print_report
+from tokenleak.traces import parse_claude_jsonl
 
 _pricing_option = click.option(
     "--pricing",
@@ -190,6 +192,76 @@ def goal_command(
     _run(body)
 
 
+@click.command()
+@click.argument("trace_path", type=click.Path(exists=True))
+@click.option("--json", "as_json", is_flag=True, help="Output machine-readable JSON")
+@click.option(
+    "--export-dataset",
+    "export_dataset_path",
+    type=click.Path(),
+    default=None,
+    help="Append candidate fine-tuning examples (JSONL) built from this trace's findings",
+)
+@click.option(
+    "--redact",
+    is_flag=True,
+    help="Redact file/message/shell content and local paths in the dataset export",
+)
+@click.option(
+    "--out",
+    type=click.Path(),
+    help="Output file path (default: stdout)",
+    default=None,
+)
+@_pricing_option
+def inspect_command(
+    trace_path: str,
+    as_json: bool,
+    export_dataset_path: str,
+    redact: bool,
+    out: str,
+    pricing_path: str,
+):
+    """Inspect a Claude Code JSONL trace: what happened, and what looks wasteful.
+
+    Example:
+      tokenleak inspect session.jsonl
+      tokenleak inspect session.jsonl --json
+      tokenleak inspect session.jsonl --export-dataset datasets/candidate.jsonl --redact
+    """
+
+    def body():
+        pricing = load_pricing(pricing_path)
+        events, stats = parse_claude_jsonl(trace_path)
+        result = inspect_trace(events, pricing)
+        if stats.skipped_lines:
+            result.notes.append(
+                f"{stats.skipped_lines} malformed line(s) were skipped while parsing this trace."
+            )
+        if stats.unknown_event_types:
+            kinds = ", ".join(sorted(stats.unknown_event_types))
+            result.notes.append(f"Unrecognized event type(s) preserved but not analyzed: {kinds}.")
+
+        if export_dataset_path:
+            records = build_dataset_records(events, result, redact=redact)
+            write_dataset_jsonl(records, export_dataset_path)
+            click.echo(f"Exported {len(records)} candidate example(s) to: {export_dataset_path}")
+
+        if as_json:
+            output = json.dumps(result.to_dict(), indent=2)
+            if out:
+                os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+                with open(out, "w") as f:
+                    f.write(output)
+                click.echo(f"Report saved to: {out}")
+            else:
+                click.echo(output)
+        else:
+            print_inspect_report(result, out)
+
+    _run(body)
+
+
 @click.group()
 def cli():
     """TokenLeak: Find the bugs behind your LLM bill spikes."""
@@ -199,6 +271,7 @@ def cli():
 cli.add_command(analyze_command, name="analyze")
 cli.add_command(analyze_real_command, name="analyze-real")
 cli.add_command(goal_command, name="goal")
+cli.add_command(inspect_command, name="inspect")
 
 
 if __name__ == "__main__":

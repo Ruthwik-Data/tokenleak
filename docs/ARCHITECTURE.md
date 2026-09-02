@@ -16,33 +16,55 @@ what's implemented today — see the [README](../README.md) roadmap for current 
 
 ## Target data flow
 
+Two normalized inputs feed the same `LeakFinding` interface: CSV usage logs (via
+`analyzer`, for `analyze`/`goal`) and agent traces (via `traces`/`features`, for
+`inspect`). Trace ingestion — the newer of the two — looks like this:
+
 ```
-Claude / Codex / generic agent traces
-                ↓
-          trace adapters
-                ↓
-        normalized events
-                ↓
-     deterministic features
-                ↓
-      LeakFinding interface
-           ↙         ↘
-    detectors      local FT model
-           ↘         ↙
-            findings
-               ↓
-       goal / inspect / API
+Claude Code JSONL
+       ↓
+Claude trace adapter
+       ↓
+Normalized TraceEvent[]
+       ↓
+Trace feature engine
+       ↓
+Deterministic detectors
+       ↓
+LeakFinding[]
+       ↓
+inspect / goal / dataset export
 ```
 
-- **Trace adapters** turn a provider-specific export (Claude Code sessions, Codex
-  traces, a generic app log, a raw CSV) into TokenLeak's normalized event shape. Today
-  this is `analyzer.normalize_csv`, which handles OpenAI-style, generic app-log, and
-  TokenLeak-native CSVs; JSONL agent traces are the next adapter (see roadmap).
-- **Deterministic features** are the per-record and aggregate numbers computed from
-  normalized events: token counts, per-model/per-endpoint/per-session cost, averages,
-  loop signals. This is `analyzer.analyze()` today.
+And the future path once a reviewed dataset exists:
+
+```
+LeakFinding[] + reviewed dataset
+              ↓
+      TokenLeak local model
+              ↓
+    deterministic + model findings
+              ↓
+      inspect / goal / API
+```
+
+- **Trace adapters** (`tokenleak.traces.claude.parse_claude_jsonl` today; a future
+  `tokenleak.traces.codex` alongside it) turn a provider-specific transcript into a
+  list of normalized `TraceEvent`s (`tokenleak.traces.models.TraceEvent`) —
+  `event_type` (`message` / `tool_call` / `tool_result` / `system` / `unknown`), role,
+  model, token usage, a truncated content preview, and enough linkage (`tool_use_id`)
+  to connect a tool call to its result. A parser never raises on a malformed or
+  unrecognized line — it's counted in `ParseStats` instead, so one bad line doesn't
+  lose the rest of the trace. On the CSV side, `analyzer.normalize_csv` plays the same
+  role for OpenAI-style, generic app-log, and TokenLeak-native CSVs.
+- **The trace feature engine** (`tokenleak.features.traces.compute_trace_features`) is
+  the trace-side equivalent of `analyzer.analyze()`: deterministic, reusable numbers
+  (tool call frequency, error rate, input-token growth, output-token distribution,
+  session duration) that both the detectors below and dataset-export records consume,
+  computed once rather than re-derived in each place.
 - **The `LeakFinding` interface** (`tokenleak.goals.models.LeakFinding`) is the
-  contract every leak signal is expected to emit, whatever produced it:
+  contract every leak signal is expected to emit, whatever produced it — a CSV-usage
+  detector, a trace detector, or (later) a model:
 
   ```python
   LeakFinding(
@@ -56,19 +78,29 @@ Claude / Codex / generic agent traces
   )
   ```
 
-  Deterministic detectors (`tokenleak.goals.engine`) are the only producer of
-  `LeakFinding`s today, always at `confidence=1.0` and `source="deterministic"`. A
-  future locally fine-tuned TokenLeak model is expected to emit the same schema
-  (`source="model"`, and a `confidence` that reflects real model uncertainty) so that
-  `goal`, `inspect`, and the local API can consume both without knowing which produced
-  a given finding. This is why `evaluate_goal` is not hard-coded against a fixed set of
-  heuristics: it fans a list of findings out of detectors and reduces them, and a model
-  is just another producer of that list.
+  Deterministic detectors (`tokenleak.goals.engine` for CSV usage,
+  `tokenleak.inspect.engine` for traces) are the only producers of `LeakFinding`s
+  today, always at `confidence=1.0` and `source="deterministic"`. A future locally
+  fine-tuned TokenLeak model is expected to emit the same schema (`source="model"`,
+  and a `confidence` that reflects real model uncertainty) so that `goal`, `inspect`,
+  and the local API can consume both without knowing which produced a given finding.
+  This is why neither engine is hard-coded against a fixed set of heuristics: each
+  fans a list of findings out of its detectors and reduces them, and a model is just
+  another producer of that list. `tokenleak.inspect.dataset` turns today's
+  deterministic findings into *candidate* labels for that future model's training
+  data — see `docs/DATASET.md` for the schema and, importantly, why none of it is
+  ground truth until a human reviews it.
 - **`goal` / `inspect` / the local API** consume the finding list. `goal`
-  (`tokenleak.goals.engine.evaluate_goal`) is implemented today: given a target cost it
-  computes the required reduction and checks it against the deduplicated avoidable
-  spend across all findings. `inspect` (explain *why* a specific session/request is
-  expensive) and the local API are not implemented yet.
+  (`tokenleak.goals.engine.evaluate_goal`) computes the required reduction toward a
+  cost target and checks it against deduplicated avoidable spend. `inspect`
+  (`tokenleak.inspect.engine.inspect_trace`) explains what happened in one trace and
+  what looks wasteful — implemented today for Claude Code traces via 5 detectors:
+  `retry_storm`, `duplicate_tool_call`, `context_bloat`, `runaway_loop`, and
+  `excessive_output`. A 6th category, `unproductive_exploration` (broad exploration
+  with no forward progress), is deliberately not implemented — reliably detecting it
+  needs semantic judgment a threshold rule can't provide honestly; it's left as a
+  named candidate for the future model rather than faked with a heuristic that would
+  overclaim. The local API is not implemented yet.
 
 ## Planned local API
 
@@ -78,15 +110,15 @@ themselves) can call without shelling out.
 
 ```
 POST /v1/analyze    -> analyzer.analyze() over an uploaded/normalized usage set
-POST /v1/inspect     -> why is this session/request expensive? (not yet implemented)
+POST /v1/inspect     -> inspect.engine.inspect_trace(); JSON contract == `tokenleak inspect --json` output
 POST /v1/goal        -> goals.engine.evaluate_goal(); JSON contract == `tokenleak goal --json` output
 POST /v1/classify    -> run leak detectors (and, later, the local model) over a trace
 GET  /health         -> liveness check
 ```
 
-`GoalResult.to_dict()` is written to already match the `POST /v1/goal` response shape,
-so shipping that endpoint should not require changing the JSON contract users are
-scripting against today.
+`GoalResult.to_dict()` and `InspectResult.to_dict()` are both written to already match
+their respective endpoint response shapes, so shipping the API should not require
+changing the JSON contracts users are scripting against today.
 
 ## Non-goals
 

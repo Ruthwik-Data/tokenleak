@@ -1,0 +1,7 @@
+{"type": "user", "uuid": "u0", "timestamp": "2026-06-01T09:00:00Z", "sessionId": "abc123", "message": {"role": "user", "content": "Hello"}}
+{not valid json,,,
+{"type": "file-history-snapshot", "sessionId": "abc123", "timestamp": "2026-06-01T09:00:30Z"}
+{"type": "assistant", "uuid": "a2", "timestamp": "2026-06-01T09:01:00Z", "sessionId": "abc123", "message": {"role": "assistant", "model": "claude-opus-4-8", "usage": {"input_tokens": 400, "output_tokens": 80}, "content": [{"type": "text", "text": "Hi there."}]}}
+{"type": "assistant", "sessionId": "abc123", "timestamp": "2026-06-01T09:01:30Z"}
+
+{"type": "assistant", "sessionId": "abc123", "timestamp": "2026-06-01T09:02:00Z", "message": {"role": "assistant", "content": "no model or usage here"}}

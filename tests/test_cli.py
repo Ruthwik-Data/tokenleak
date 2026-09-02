@@ -125,3 +125,67 @@ def test_goal_out_writes_file(tmp_path):
     assert result.exit_code == 0
     assert out.exists()
     assert "TOKENLEAK GOAL" in out.read_text()
+
+
+TRACE_FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "traces")
+
+
+def test_inspect_text_report():
+    trace = os.path.join(TRACE_FIXTURES, "retry_storm.jsonl")
+    result = CliRunner().invoke(cli, ["inspect", trace])
+    assert result.exit_code == 0
+    assert "TOKENLEAK INSPECT" in result.output
+    assert "RETRY STORM" in result.output
+
+
+def test_inspect_no_findings_trace():
+    trace = os.path.join(TRACE_FIXTURES, "normal.jsonl")
+    result = CliRunner().invoke(cli, ["inspect", trace])
+    assert result.exit_code == 0
+    assert "No specific issues detected" in result.output
+
+
+def test_inspect_json_output():
+    trace = os.path.join(TRACE_FIXTURES, "runaway_loop.jsonl")
+    result = CliRunner().invoke(cli, ["inspect", trace, "--json"])
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert set(payload) == {"source", "session", "metrics", "findings", "notes"}
+    assert payload["source"] == "claude_code"
+    assert any(f["type"] == "runaway_loop" for f in payload["findings"])
+
+
+def test_inspect_malformed_trace_does_not_crash():
+    trace = os.path.join(TRACE_FIXTURES, "malformed.jsonl")
+    result = CliRunner().invoke(cli, ["inspect", trace])
+    assert result.exit_code == 0
+    assert "TOKENLEAK INSPECT" in result.output
+
+
+def test_inspect_export_dataset(tmp_path):
+    trace = os.path.join(TRACE_FIXTURES, "retry_storm.jsonl")
+    out = tmp_path / "candidates.jsonl"
+    result = CliRunner().invoke(cli, ["inspect", trace, "--export-dataset", str(out)])
+    assert result.exit_code == 0
+    assert "Exported" in result.output
+    assert out.exists()
+    lines = out.read_text().splitlines()
+    assert len(lines) > 0
+    for line in lines:
+        record = json.loads(line)
+        assert record["schema_version"] == "1.0"
+        assert record["human_verified"] is False
+
+
+def test_inspect_export_dataset_with_redact(tmp_path):
+    trace = os.path.join(TRACE_FIXTURES, "duplicate_reads.jsonl")
+    out = tmp_path / "candidates.jsonl"
+    result = CliRunner().invoke(cli, ["inspect", trace, "--export-dataset", str(out), "--redact"])
+    assert result.exit_code == 0
+    record = json.loads(out.read_text().splitlines()[0])
+    assert record["redacted"] is True
+
+
+def test_inspect_missing_file_exits_nonzero():
+    result = CliRunner().invoke(cli, ["inspect", "/no/such/trace.jsonl"])
+    assert result.exit_code != 0

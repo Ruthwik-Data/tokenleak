@@ -45,6 +45,10 @@ tokenleak goal usage.csv --max-cost 1.00
 tokenleak goal usage.csv --monthly-budget 100
 tokenleak goal usage.csv --target-reduction 25
 tokenleak goal usage.csv --max-cost 1.00 --json
+
+# Inspect a real Claude Code session trace for wasted tokens
+tokenleak inspect path/to/claude-session.jsonl
+tokenleak inspect path/to/claude-session.jsonl --json
 ```
 
 ## Supported CSV formats
@@ -153,6 +157,75 @@ When findings overlap the same requests, TokenLeak does not sum their savings bl
 each request (see `tokenleak.goals.engine._dedupe_avoidable_cost`), so it is always
 `<=` the sum of the individual opportunities shown above it.
 
+## Inspect: real Claude Code trace inspection
+
+TokenLeak now supports inspecting a real Claude Code session transcript (JSONL) — what
+happened in the session, and what looks wasteful:
+
+```bash
+$ tokenleak inspect path/to/claude-session.jsonl
+```
+
+```
+TOKENLEAK INSPECT
+----------------------------------------
+Source                  Claude Code
+Session                 abc123
+Events                  18
+Tool calls              4
+Input tokens            3,860
+Output tokens           450
+
+FINDINGS
+1. RETRY STORM                   HIGH
+   Evidence
+     Same failing Bash call against pytest tests/test_auth.py repeated 4 times
+   Estimated wasted tokens   310
+   Estimated avoidable cost  $0.01
+   Recommendation
+     Cap identical retries and stop after repeated unchanged failure.
+
+2. DUPLICATE TOOL CALL           LOW
+   Evidence
+     pytest tests/test_auth.py was accessed 4 times via Bash with no detected change in between
+   Estimated wasted tokens   39
+   Recommendation
+     Reuse unchanged file/command/fetch results instead of repeating the call.
+```
+
+Add `--json` for the machine-readable version (the contract behind the future `POST
+/v1/inspect` local API endpoint). Detectors implemented today: **retry storm** (the
+same tool call failing repeatedly), **duplicate tool call** (the same file/URL/command
+re-read or re-run with no detected change in between), **context bloat** (input tokens
+growing sharply across the session), **runaway loop** (a short tool-call sequence like
+read → edit → test repeating back-to-back), and **excessive output** (a response far
+larger than the session's own baseline). Wherever a finding can be tied to a real
+assistant turn's actual token usage, its cost estimate uses that real number and the
+model's real pricing-table rate — never a fabricated price for an unpriced model (see
+`evidence.cost_available` in the JSON output).
+
+## Dataset preparation
+
+Every trace inspection can also export candidate examples toward a future locally
+fine-tuned TokenLeak model:
+
+```bash
+tokenleak inspect trace.jsonl \
+  --export-dataset datasets/candidate.jsonl
+```
+
+Add `--redact` to blank file/message/shell content and strip absolute local paths from
+the export.
+
+**Exported labels are candidate heuristic labels and must be human-reviewed before
+being used as supervised training data.** They come from the same deterministic
+detectors as `tokenleak inspect`'s report — not from a model, and not from a person.
+Every record ships with `"human_verified": false`; nothing in TokenLeak ever sets it to
+`true` on its own. See [docs/DATASET.md](docs/DATASET.md) for the full schema, label
+meanings, and the human review workflow this is meant to feed.
+
+No TokenLeak model exists yet — this is dataset preparation, not training.
+
 ## Pricing
 
 Costs come from a bundled, dated `pricing.json` with **2026 rates in USD per 1M tokens**,
@@ -167,17 +240,24 @@ a shorter prefix (`gpt-5`).
 
 ## Architecture
 
-- `pricing.py` — load/merge the price table; `get_cost()` → `(cost, is_estimated)`.
-- `analyzer.py` — pure logic: load, validate, normalize, analyze, compare.
-- `goals/` — the goal engine (`evaluate_goal`) and its data model (`LeakFinding`,
-  `Goal`, `GoalResult`, `GoalStatus`); reusable outside the CLI.
-- `report.py` — formats the plain-text reports (`analyze` and `goal`).
-- `cli.py` — Click commands (`analyze`, `analyze-real`, `goal`).
+- `pricing.py` — load/merge the price table; `get_cost()` → `(cost, is_estimated)`;
+  `model_rate()` / `is_known_model()` for rate lookups elsewhere in the codebase.
+- `analyzer.py` — pure logic: load, validate, normalize, analyze, compare (CSV usage).
+- `traces/` — Claude Code JSONL parsing (`parse_claude_jsonl`) into normalized
+  `TraceEvent`s; provider-independent enough for a future Codex adapter alongside it.
+- `features/` — deterministic, reusable feature computation over a normalized trace
+  (`compute_trace_features`) — the trace-side equivalent of `analyzer.analyze()`.
+- `goals/` — the goal engine (`evaluate_goal`) and the shared data model (`LeakFinding`,
+  `Goal`, `GoalResult`, `GoalStatus`) used by both `goal` and `inspect`.
+- `inspect/` — trace-level leak detectors (`inspect_trace`) and dataset export
+  (`build_dataset_records`, `write_dataset_jsonl`); reusable outside the CLI.
+- `report.py` — formats the plain-text reports (`analyze`, `goal`, `inspect`).
+- `cli.py` — Click commands (`analyze`, `analyze-real`, `goal`, `inspect`).
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the target architecture — how trace
-ingestion, deterministic detectors, and a future locally fine-tuned TokenLeak model are
-meant to fit together behind the same `LeakFinding` interface, and the local API surface
-that `goal`'s JSON output is designed to become.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full target architecture — how
+trace ingestion, deterministic detectors, and a future locally fine-tuned TokenLeak
+model fit together behind the same `LeakFinding` interface, and the local API surface
+that `goal` and `inspect`'s JSON output are designed to become.
 
 ## Roadmap
 
@@ -185,9 +265,12 @@ that `goal`'s JSON output is designed to become.
 - [x] Cost analysis
 - [x] Leak detection
 - [x] Goal engine (`tokenleak goal`)
-- [ ] Agent JSONL ingestion (Claude/Codex trace adapters)
-- [ ] Local TokenLeak model (fine-tuned leak classifier)
+- [x] Claude Code JSONL trace ingestion + `tokenleak inspect`
+- [x] Dataset-ready export for future fine-tuning (`--export-dataset`, unreviewed)
+- [ ] Codex trace adapter
+- [ ] Human-reviewed TokenLeak dataset
 - [ ] TokenLeak benchmark
+- [ ] Local TokenLeak model (fine-tuned leak classifier)
 - [ ] Local API (`POST /v1/analyze`, `/inspect`, `/goal`, `/classify`, `GET /health`)
 - [ ] Live watch mode
 

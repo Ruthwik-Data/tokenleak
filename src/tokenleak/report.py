@@ -4,6 +4,9 @@ import click
 
 from tokenleak.analyzer import get_recommendations
 from tokenleak.goals.models import GoalResult
+from tokenleak.inspect.models import InspectResult
+
+_SOURCE_LABELS = {"claude_code": "Claude Code"}
 
 
 def format_currency(value: float) -> str:
@@ -193,6 +196,57 @@ def print_goal_report(result: GoalResult, output_path: str = None):
     if output_path:
         if output_path.endswith("/") or os.path.isdir(output_path):
             output_path = os.path.join(output_path, "goal.txt")
+        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+        with open(output_path, "w") as f:
+            f.write(report)
+        click.echo(f"Report saved to: {output_path}")
+    else:
+        click.echo(report)
+
+
+def print_inspect_report(result: InspectResult, output_path: str = None):
+    """Print the TOKENLEAK INSPECT report for an InspectResult."""
+    lines = []
+
+    lines.append("TOKENLEAK INSPECT")
+    lines.append("-" * 40)
+    lines.append(f"Source                  {_SOURCE_LABELS.get(result.source, result.source)}")
+    lines.append(f"Session                 {result.session_id or 'unknown'}")
+    lines.append(f"Events                  {result.event_count}")
+    lines.append(f"Tool calls              {result.tool_call_count}")
+    lines.append(f"Input tokens            {format_thousands(result.input_tokens)}")
+    lines.append(f"Output tokens           {format_thousands(result.output_tokens)}")
+    lines.append("")
+
+    if result.findings:
+        lines.append("FINDINGS")
+        for i, finding in enumerate(result.findings, 1):
+            title = finding.type.upper().replace("_", " ")
+            lines.append(f"{i}. {title:<30}{finding.severity.upper()}")
+            lines.append("   Evidence")
+            lines.append(f"     {finding.evidence.get('summary', '')}")
+            if finding.estimated_avoidable_tokens:
+                lines.append(
+                    f"   Estimated wasted tokens   {format_thousands(finding.estimated_avoidable_tokens)}"
+                )
+            if finding.evidence.get("cost_available") and finding.estimated_avoidable_cost > 0:
+                lines.append(f"   Estimated avoidable cost  {format_currency(finding.estimated_avoidable_cost)}")
+            lines.append("   Recommendation")
+            lines.append(f"     {finding.recommendation}")
+            lines.append("")
+    else:
+        lines.append("No specific issues detected in this trace.")
+        lines.append("")
+
+    if result.notes:
+        lines.append("NOTES")
+        for note in result.notes:
+            lines.append(f"  - {note}")
+
+    report = "\n".join(lines)
+    if output_path:
+        if output_path.endswith("/") or os.path.isdir(output_path):
+            output_path = os.path.join(output_path, "inspect.txt")
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
         with open(output_path, "w") as f:
             f.write(report)

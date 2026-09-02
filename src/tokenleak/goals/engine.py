@@ -12,6 +12,8 @@ from collections import defaultdict
 from statistics import mean
 
 from tokenleak.goals.models import Goal, GoalResult, GoalStatus, LeakFinding
+from tokenleak.pricing import is_known_model as _is_known_model
+from tokenleak.pricing import model_rate as _model_rate
 
 # Detector thresholds. Chosen to be conservative (flag only clearly excessive
 # usage) rather than tuned against any one dataset.
@@ -26,24 +28,9 @@ HIGH_SEVERITY_COST_SHARE = 0.15
 MEDIUM_SEVERITY_COST_SHARE = 0.05
 
 
-def _model_rate(model: str, pricing: dict) -> dict:
-    """Same prefix-match rule as pricing.get_cost, exposed for rate comparisons."""
-    model_lower = (model or "").lower()
-    for key in sorted(pricing["models"], key=len, reverse=True):
-        if key in model_lower:
-            return pricing["models"][key]
-    return pricing["fallback"]
-
-
 def _cost_for(model: str, tokens_in: int, tokens_out: int, pricing: dict) -> float:
     rate = _model_rate(model, pricing)
     return (tokens_in * rate["input"] + tokens_out * rate["output"]) / 1_000_000
-
-
-def _is_known_model(model: str, pricing: dict) -> bool:
-    """True if the model matches a real pricing-table entry (not the fallback)."""
-    model_lower = (model or "").lower()
-    return any(key in model_lower for key in pricing["models"])
 
 
 def _severity(cost: float, total_cost: float) -> str:
