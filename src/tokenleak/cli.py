@@ -7,8 +7,10 @@ import click
 from tokenleak.analyzer import analyze, compare as compare_analysis, load_csv, normalize_csv
 from tokenleak.benchmark import compare_benchmarks, run_benchmark_from_file
 from tokenleak.dataset import (
+    collect_claude_dataset,
     compute_quality,
     compute_stats,
+    freeze_dataset,
     prepare_training_from_file,
     run_review_cli,
     split_dataset,
@@ -22,24 +24,31 @@ from tokenleak.goals import evaluate_goal
 from tokenleak.inspect import build_dataset_records, inspect_trace, write_dataset_jsonl
 from tokenleak.models import build_model_input, run_model_benchmark_from_file
 from tokenleak.models.local import DEFAULT_ENDPOINT, OllamaRunner
+from tokenleak.models.local_transformers import TransformersRunner
 from tokenleak.pricing import load_pricing
 from tokenleak.report import (
     print_benchmark_comparison,
     print_benchmark_report,
+    print_collection_report,
+    print_freeze_report,
     print_goal_report,
     print_inspect_report,
     print_model_benchmark_report,
     print_model_check_report,
     print_model_classify_report,
+    print_preflight_report,
     print_quality_report,
     print_report,
     print_split_summary,
     print_stats_report,
+    print_training_result,
     print_validate_report,
 )
 from tokenleak.traces import parse_claude_jsonl
+from tokenleak.training import load_config, run_preflight, run_training
+from tokenleak.training.export import merge_adapter
 
-_SUPPORTED_RUNTIMES = ("ollama",)
+_SUPPORTED_RUNTIMES = ("ollama", "transformers")
 
 _pricing_option = click.option(
     "--pricing",
@@ -57,7 +66,7 @@ def _run(fn):
     except FileNotFoundError as e:
         click.echo(f"Error: File not found - {e}", err=True)
         raise SystemExit(1)
-    except ValueError as e:
+    except (ValueError, RuntimeError) as e:
         click.echo(f"Error: {e}", err=True)
         raise SystemExit(1)
 
@@ -436,22 +445,95 @@ def dataset_prepare_training_command(dataset_path: str, output: str, fmt: str, f
     _run(body)
 
 
+@click.command("collect-claude")
+@click.argument("input_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--output", "output_path", type=click.Path(), required=True, help="Dataset JSONL to append new candidates to")
+@click.option("--redact", is_flag=True, help="Redact file/message/shell content and local paths")
+@click.option(
+    "--no-content",
+    is_flag=True,
+    help="Exclude raw text/file contents/tool results entirely, keeping only structural fields",
+)
+@_pricing_option
+def dataset_collect_claude_command(input_dir: str, output_path: str, redact: bool, no_content: bool, pricing_path: str):
+    """Recursively collect candidate findings from every Claude Code JSONL
+    transcript under INPUT_DIR (e.g. ~/.claude/projects), appending new
+    (non-duplicate) records to --output. Safe to re-run: records already
+    present are never re-appended, identified by a stable record_id derived
+    from source/session/window/label — never from the local file path.
+
+    Example:
+      tokenleak dataset collect-claude ~/.claude/projects --output datasets/raw/candidates.jsonl
+    """
+
+    def body():
+        pricing = load_pricing(pricing_path)
+        result = collect_claude_dataset(input_dir, output_path, redact=redact, no_content=no_content, pricing=pricing)
+        print_collection_report(result)
+
+    _run(body)
+
+
+@click.command("freeze")
+@click.argument("dataset_path", type=click.Path(exists=True))
+@click.option("--name", required=True, help="Dataset name, e.g. tokenleak-v1")
+@click.option("--out", "out_dir", type=click.Path(), required=True, help="Directory to write the frozen dataset into")
+@click.option("--train", type=float, default=DEFAULT_TRAIN, show_default=True, help="Train split ratio")
+@click.option(
+    "--validation", type=float, default=DEFAULT_VALIDATION, show_default=True, help="Validation split ratio"
+)
+@click.option("--test", type=float, default=DEFAULT_TEST, show_default=True, help="Test split ratio")
+@click.option("--seed", type=int, default=42, show_default=True, help="Deterministic shuffle seed")
+@click.option("--force", is_flag=True, help="Overwrite --out if it already exists and is non-empty")
+def dataset_freeze_command(
+    dataset_path: str, name: str, out_dir: str, train: float, validation: float, test: float, seed: int, force: bool
+):
+    """Freeze a reviewed dataset into an immutable, versioned snapshot:
+    validates the input, keeps only benchmark-ready records, splits by
+    session, and writes full/train/validation/test.jsonl + manifest.json
+    (with a SHA-256 hash per split for later tamper detection). Small
+    datasets produce warnings, never a refusal to freeze.
+
+    Example:
+      tokenleak dataset freeze datasets/reviewed.jsonl --name tokenleak-v1 --out datasets/tokenleak-v1 --seed 42
+    """
+
+    def body():
+        result = freeze_dataset(
+            dataset_path, name=name, out_dir=out_dir, train=train, validation=validation, test=test, seed=seed, force=force
+        )
+        print_freeze_report(result)
+
+    _run(body)
+
+
 dataset_group.add_command(dataset_review_command, name="review")
 dataset_group.add_command(dataset_validate_command, name="validate")
 dataset_group.add_command(dataset_stats_command, name="stats")
 dataset_group.add_command(dataset_split_command, name="split")
 dataset_group.add_command(dataset_quality_command, name="quality")
 dataset_group.add_command(dataset_prepare_training_command, name="prepare-training")
+dataset_group.add_command(dataset_collect_claude_command, name="collect-claude")
+dataset_group.add_command(dataset_freeze_command, name="freeze")
 
 
-def _build_runner(runtime: str, model_name: str, endpoint: str | None):
+def _build_runner(runtime: str, model_name: str, endpoint: str | None, system_name: str | None = None):
     """The one place a runtime name turns into a runner instance. Adding a
-    second runtime (llama.cpp-compatible HTTP, etc.) only touches this
-    function and tokenleak.models.local — nothing else in the CLI or
-    benchmark code needs to change."""
+    third runtime only touches this function plus a new tokenleak.models
+    module — nothing else in the CLI or benchmark code needs to change.
+    ``system_name`` lets the same runtime report as a different system in
+    benchmark results — e.g. `transformers` running a base model vs. the
+    same runtime loading a `tokenleak train run` checkpoint should be
+    labeled `base_local_model` and `tokenleak_finetuned` respectively, not
+    both "transformers"."""
     if runtime == "ollama":
         kwargs = {"endpoint": endpoint} if endpoint else {}
+        if system_name:
+            kwargs["system_name"] = system_name
         return OllamaRunner(model_name, **kwargs)
+    if runtime == "transformers":
+        kwargs = {"system_name": system_name} if system_name else {}
+        return TransformersRunner(model_name, **kwargs)
     raise ValueError(f"Unsupported runtime: {runtime!r} (supported: {', '.join(_SUPPORTED_RUNTIMES)})")
 
 
@@ -460,13 +542,22 @@ _runtime_option = click.option(
     type=click.Choice(_SUPPORTED_RUNTIMES),
     default="ollama",
     show_default=True,
-    help="Local inference runtime",
+    help="Local inference runtime (transformers loads a local model/checkpoint directly, no server needed)",
 )
-_model_option = click.option("--model", "model_name", required=True, help="Local model name/tag for the runtime")
+_model_option = click.option(
+    "--model", "model_name", required=True, help="Model name/tag (ollama) or local model/checkpoint path (transformers)"
+)
 _endpoint_option = click.option(
     "--endpoint",
     default=None,
-    help=f"Override the runtime's localhost endpoint (default: {DEFAULT_ENDPOINT}). Must be localhost.",
+    help=f"Override the runtime's localhost endpoint, ollama only (default: {DEFAULT_ENDPOINT}). Must be localhost.",
+)
+_system_name_option = click.option(
+    "--system-name",
+    "system_name",
+    default=None,
+    help="Override the reported system name, e.g. tokenleak_finetuned for a fine-tuned checkpoint "
+    "(default: base_local_model)",
 )
 
 
@@ -504,11 +595,14 @@ def model_check_command(runtime: str, model_name: str, endpoint: str, as_json: b
 @_runtime_option
 @_model_option
 @_endpoint_option
+@_system_name_option
 @click.option("--json", "as_json", is_flag=True, help="Output machine-readable JSON")
-def model_classify_command(dataset_path: str, index: int, runtime: str, model_name: str, endpoint: str, as_json: bool):
-    """Classify one dataset record with a local base model, for debugging
-    model behavior before running a full benchmark. Ground truth is never
-    shown to the model — only displayed afterward, for comparison.
+def model_classify_command(
+    dataset_path: str, index: int, runtime: str, model_name: str, endpoint: str, system_name: str, as_json: bool
+):
+    """Classify one dataset record with a local model, for debugging model
+    behavior before running a full benchmark. Ground truth is never shown
+    to the model — only displayed afterward, for comparison.
 
     Example:
       tokenleak model classify datasets/candidates.jsonl --index 0 --runtime ollama --model gemma3:4b
@@ -522,7 +616,7 @@ def model_classify_command(dataset_path: str, index: int, runtime: str, model_na
             raise ValueError(f"--index {index} out of range (dataset has {len(records)} record(s), 0-based)")
         record = records[index]
         model_input = build_model_input(record)
-        runner = _build_runner(runtime, model_name, endpoint)
+        runner = _build_runner(runtime, model_name, endpoint, system_name)
         prediction = runner.classify(model_input)
         if as_json:
             click.echo(
@@ -546,6 +640,7 @@ def model_classify_command(dataset_path: str, index: int, runtime: str, model_na
 @_runtime_option
 @_model_option
 @_endpoint_option
+@_system_name_option
 @click.option("--prompt-version", default="v1", show_default=True, help="Classifier prompt version")
 @click.option("--json", "as_json", is_flag=True, help="Output machine-readable JSON")
 @click.option("--output", type=click.Path(), default=None, help="Write the JSON benchmark result to this path")
@@ -555,25 +650,30 @@ def model_benchmark_command(
     runtime: str,
     model_name: str,
     endpoint: str,
+    system_name: str,
     prompt_version: str,
     as_json: bool,
     output: str,
     force: bool,
 ):
-    """Benchmark a local base model against human-reviewed ground truth,
-    using the same metric definitions as `tokenleak benchmark`. Only
-    benchmark-ready records are scored; invalid model responses count as
-    wrong. See docs/MODELS.md and docs/BENCHMARK.md.
+    """Benchmark a local model (base or fine-tuned) against human-reviewed
+    ground truth, using the same metric definitions as `tokenleak
+    benchmark`. Only benchmark-ready records are scored; invalid model
+    responses count as wrong. See docs/MODELS.md and docs/BENCHMARK.md.
 
     Example:
       tokenleak model benchmark datasets/splits/test.jsonl --runtime ollama --model gemma3:4b \\
         --output benchmarks/gemma3-4b-base.json
+
+      tokenleak model benchmark datasets/tokenleak-v1/test.jsonl --runtime transformers \\
+        --model models/tokenleak-model-1 --system-name tokenleak_finetuned \\
+        --output benchmarks/tokenleak-model-1.json
     """
 
     def body():
         if output and os.path.exists(output) and not force:
             raise ValueError(f"{output} already exists. Pass --force to overwrite.")
-        runner = _build_runner(runtime, model_name, endpoint)
+        runner = _build_runner(runtime, model_name, endpoint, system_name)
         status = runner.check()
         if not status.available:
             raise ValueError(status.detail or f"Local {runtime} runtime not available.")
@@ -697,6 +797,98 @@ benchmark_group.add_command(benchmark_run_command, name="run")
 benchmark_group.add_command(benchmark_compare_command, name="compare")
 
 
+@click.command("check")
+@click.option("--dataset", "dataset_dir", type=click.Path(exists=True, file_okay=False), required=True)
+@click.option("--model", "model_path", required=True, help="Local base model path (never downloaded automatically)")
+@click.option("--json", "as_json", is_flag=True, help="Output machine-readable JSON")
+def train_check_command(dataset_dir: str, model_path: str, as_json: bool):
+    """Preflight checks before fine-tuning: frozen dataset splits present
+    and hash-verified, enough training records, model path exists,
+    training dependencies available, and device (CUDA/MPS/CPU) detected.
+    Works even without the [train] extras installed — it tells you exactly
+    what to install.
+
+    Example:
+      tokenleak train check --dataset datasets/tokenleak-v1 --model /models/gemma-2b
+    """
+
+    def body():
+        report = run_preflight(dataset_dir, model_path)
+        if as_json:
+            click.echo(json.dumps(report.to_dict(), indent=2))
+        else:
+            print_preflight_report(report)
+        if not report.ok:
+            raise SystemExit(1)
+
+    _run(body)
+
+
+@click.command("run")
+@click.option("--dataset", "dataset_dir", type=click.Path(exists=True, file_okay=False), required=True)
+@click.option("--model", "model_path", required=True, help="Local base model path (never downloaded automatically)")
+@click.option("--config", "config_path", type=click.Path(exists=True), required=True)
+@click.option("--output", "output_dir", type=click.Path(), required=True)
+@click.option("--seed", type=int, default=None, help="Override the config file's training seed")
+@click.option("--runs-dir", type=click.Path(), default="runs", show_default=True, help="Where to record this run")
+def train_run_command(dataset_dir: str, model_path: str, config_path: str, output_dir: str, seed: int, runs_dir: str):
+    """Fine-tune a local LoRA adapter on the TokenLeak classification task.
+
+    Uses ONLY train.jsonl and validation.jsonl from --dataset — test.jsonl
+    is never opened here. Requires the [train] extras
+    (pip install -e ".[train]") and a model already prepared locally; runs
+    the same preflight checks as `tokenleak train check` first and refuses
+    to proceed if they fail.
+
+    Example:
+      tokenleak train run --dataset datasets/tokenleak-v1 --model /models/gemma-2b \\
+        --config training/configs/tokenleak-small.yaml --output models/tokenleak-model-1
+    """
+
+    def body():
+        preflight = run_preflight(dataset_dir, model_path)
+        print_preflight_report(preflight)
+        if not preflight.ok:
+            raise SystemExit(1)
+        config = load_config(config_path)
+        result = run_training(
+            dataset_dir, model_path, config, output_dir, seed=seed, config_path=config_path, runs_dir=runs_dir
+        )
+        print_training_result(result)
+
+    _run(body)
+
+
+@click.command("merge")
+@click.argument("model_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--output", "output_dir", type=click.Path(), required=True)
+def train_merge_command(model_dir: str, output_dir: str):
+    """Optional: merge a trained LoRA adapter into its base model, producing
+    one standalone checkpoint. Not required to use the checkpoint — see
+    docs/MODELS.md — only useful for a tool that can't load a base model +
+    adapter separately. Requires the [train] extras.
+    """
+
+    def body():
+        result_dir = merge_adapter(model_dir, output_dir)
+        click.echo(f"Merged checkpoint written to: {result_dir}")
+
+    _run(body)
+
+
+@click.group()
+def train_group():
+    """Local LoRA fine-tuning for the TokenLeak classifier — no cloud
+    training, no hosted GPUs, no automatic model download. See
+    docs/TRAINING.md."""
+    pass
+
+
+train_group.add_command(train_check_command, name="check")
+train_group.add_command(train_run_command, name="run")
+train_group.add_command(train_merge_command, name="merge")
+
+
 @click.group()
 def cli():
     """TokenLeak: Find the bugs behind your LLM bill spikes."""
@@ -710,6 +902,7 @@ cli.add_command(inspect_command, name="inspect")
 cli.add_command(dataset_group, name="dataset")
 cli.add_command(benchmark_group, name="benchmark")
 cli.add_command(model_group, name="model")
+cli.add_command(train_group, name="train")
 
 
 if __name__ == "__main__":

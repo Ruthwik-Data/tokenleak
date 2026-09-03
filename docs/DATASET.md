@@ -214,6 +214,41 @@ construction (no detector ever outputs `"normal"` as its candidate label) —
 see docs/BENCHMARK.md for why that's an expected, documented property of
 this dataset, not a bug.
 
+## Collecting from many sessions at once
+
+`tokenleak inspect --export-dataset` handles one trace at a time.
+`tokenleak dataset collect-claude` recursively discovers and collects from
+every Claude Code JSONL transcript under a directory (e.g.
+`~/.claude/projects`) in one pass, safe to re-run — records already present
+are never re-appended, identified by a stable `record_id` derived from
+source/session/window/label, **never** from the local file path a
+transcript happened to live at:
+
+```bash
+tokenleak dataset collect-claude ~/.claude/projects --output datasets/raw/candidates.jsonl
+```
+
+Supports the same `--redact` semantics as `inspect --export-dataset`, plus
+`--no-content` (blanks `content`/`tool_target` on every event entirely,
+rather than truncating/masking them). See docs/TRAINING.md for how this
+feeds into a frozen dataset and, eventually, a locally fine-tuned model.
+
+## Freezing an immutable dataset snapshot
+
+```bash
+tokenleak dataset freeze datasets/reviewed.jsonl --name tokenleak-v1 --out datasets/tokenleak-v1 --seed 42
+```
+
+`tokenleak dataset freeze` filters to benchmark-ready records, splits by
+session (reusing the exact split logic below), and writes
+`full/train/validation/test.jsonl` plus a `manifest.json` (record/session
+counts, label counts, split ratios, and a **SHA-256 hash per split** for
+later tamper detection) into an immutable output directory — re-running
+collection or review afterward never changes an already-frozen snapshot in
+place. Refuses to overwrite an existing non-empty output directory unless
+`--force`. See docs/TRAINING.md for the full rationale and how frozen
+datasets feed `tokenleak train check`/`run`.
+
 ## Splitting into train/validation/test
 
 ```bash
@@ -349,7 +384,15 @@ tokenleak dataset prepare-training datasets/splits/train.jsonl \
   --output datasets/training/train.jsonl
 ```
 
-Repeat steps 1-2 across many sessions to build up volume before splitting.
+Repeat steps 1-2 across many sessions to build up volume before splitting —
+or use `tokenleak dataset collect-claude ~/.claude/projects --output
+datasets/candidates.jsonl` to do that in one pass across an entire
+`~/.claude/projects` directory. Once a dataset has enough reviewed volume,
+`tokenleak dataset freeze` (above) replaces steps 5+6's manual split with an
+immutable, hashed snapshot that `tokenleak train check`/`run` can verify
+against — see docs/TRAINING.md for the full local fine-tuning pipeline this
+feeds into.
+
 See docs/BENCHMARK.md for what each benchmark measures, known limitations,
 and the rules that keep them honest (never tune against the test split,
 never turn a heuristic label into ground truth automatically, etc), and

@@ -2,26 +2,32 @@
 
 This document covers `tokenleak model` and the inference abstraction behind
 it: what it's for, what it isn't, how it stays local, and how it prevents
-label leakage. **No TokenLeak model has been fine-tuned yet.** Everything
-described here evaluates an existing, off-the-shelf small model — a
-*base local model* — never a model TokenLeak trained.
+label leakage. It covers both an existing, off-the-shelf small model — a
+*base local model* — and a checkpoint produced by `tokenleak train run`
+(docs/TRAINING.md) — a *TokenLeak fine-tuned model*, run through the exact
+same interface.
 
 ## Naming: base local model vs. TokenLeak model
 
 This distinction is deliberate and load-bearing throughout the docs and code:
 
 - **base local model** / `base_local_model` — an existing, off-the-shelf,
-  unmodified small model (e.g. `gemma3:4b` pulled via Ollama), used only to
-  answer "how well can a model classify this without any TokenLeak-specific
-  training?" This is what `tokenleak model *` runs today.
-- **TokenLeak model** / `tokenleak-ft` / `tokenleak-model-1` — reserved for
-  a future checkpoint actually fine-tuned on TokenLeak's own reviewed
-  dataset. **Does not exist yet.** Nothing in this repository trains,
-  fine-tunes, or claims to produce one.
+  unmodified small model (e.g. `gemma3:4b` pulled via Ollama, or a raw base
+  checkpoint loaded via the `transformers` runtime), used to answer "how well
+  can a model classify this without any TokenLeak-specific training?"
+- **TokenLeak model** / `tokenleak_finetuned` — a checkpoint actually
+  produced by `tokenleak train run` (docs/TRAINING.md): a real LoRA adapter
+  trained on TokenLeak's own reviewed dataset, never just an untouched base
+  model wearing a different `--system-name`. **Earning this name requires an
+  actual training run to have happened** — `tokenleak train run` refuses to
+  proceed (with a clear error, not a fabricated result) if the `[train]`
+  extras aren't installed or the base model path doesn't exist locally.
 
-Don't use "TokenLeak model" to refer to whatever `--model` you pass to
-`tokenleak model classify`/`benchmark` — that's always a base model, however
-capable it turns out to be.
+Don't use "TokenLeak model" to refer to whatever `--model` you pass unless it
+is genuinely the output directory of a `tokenleak train run` — a base model
+run through the `transformers` runtime is still a base model, however
+capable it turns out to be, and `--system-name` is just a label you choose;
+it does not by itself make something a TokenLeak model.
 
 ## Why this milestone exists
 
@@ -49,11 +55,12 @@ this milestone: a fair evaluation harness, not a product feature.
 - No telemetry. Nothing about a trace, a prediction, or a benchmark result
   leaves the machine unless you explicitly move a file yourself.
 
-## Supported runtime: Ollama
+## Supported runtimes
 
-The first (and currently only) runtime is **Ollama**, over its local HTTP
-API (`http://localhost:11434` by default), implemented in
-`tokenleak.models.local.OllamaRunner` using only the standard library
+### Ollama
+
+Over its local HTTP API (`http://localhost:11434` by default), implemented
+in `tokenleak.models.local.OllamaRunner` using only the standard library
 (`urllib`) — no `requests`, no `ollama` client package, so supporting local
 inference added zero new dependencies.
 
@@ -82,13 +89,49 @@ Start Ollama locally and try again.
 
 TokenLeak never starts, installs, or configures Ollama for you.
 
+### `transformers` — local process, no server
+
+`tokenleak.models.local_transformers.TransformersRunner` loads a model
+directly into the local Python process via Hugging Face Transformers,
+instead of talking to a separate server. It's the runtime used for a
+`tokenleak train run` checkpoint (docs/TRAINING.md), and also works for a
+raw base model directory as an Ollama alternative:
+
+```bash
+# A raw base model directory (no metadata.json) -- runs as a base model.
+tokenleak model check --runtime transformers --model /path/to/local/base-model
+
+# A tokenleak train run checkpoint (metadata.json + adapter/ present) --
+# TransformersRunner reads metadata.json to find the base model and loads
+# the adapter on top of it via PEFT automatically.
+tokenleak model benchmark datasets/tokenleak-v1/test.jsonl \
+  --runtime transformers --model models/tokenleak-model-1 \
+  --system-name tokenleak_finetuned --output benchmarks/tokenleak-model-1.json
+```
+
+Requires the `[train]` extras (`pip install -e ".[train]"`) — `check()`
+reports this plainly, with the exact install command, rather than raising an
+`ImportError` partway through a benchmark run. Heavy imports
+(`torch`/`transformers`/`peft`) are lazy, touched only inside
+`check()`/`_generate()`, so importing `tokenleak.models.local_transformers`
+(and wiring `--runtime transformers` into the CLI) never requires the
+extras until inference actually runs. Like Ollama, **no model is ever
+downloaded automatically** — `AutoModelForCausalLM.from_pretrained` is only
+called with the local path given, and `check()` reports `model_available:
+false` for a path that doesn't exist rather than attempting to fetch it.
+
+`--system-name` (both `model classify` and `model benchmark`) overrides the
+reported system name — this is what turns the same runtime + a fine-tuned
+checkpoint's directory into `"system": {"name": "tokenleak_finetuned", ...}`
+in a benchmark result, instead of the default `"base_local_model"`. It's a
+pure labeling choice; it doesn't change how inference runs.
+
 ### Adding another runtime
 
 The abstraction (`tokenleak.models.base.BaseModelRunner`) exists precisely
-so a second runtime (a llama.cpp-compatible local HTTP server, MLX, a
-Transformers-based local process) can be added without touching `model
-classify`, `model benchmark`, or the dataset/training code. A new runtime
-only needs to implement two methods:
+so a new runtime (a llama.cpp-compatible local HTTP server, MLX, ...) can be
+added without touching `model classify`, `model benchmark`, or the
+dataset/training code. A new runtime only needs to implement two methods:
 
 - `check() -> RuntimeStatus` — report availability without raising.
 - `_generate(system_prompt, user_prompt) -> str` — return the model's raw
@@ -241,3 +284,11 @@ an inference-time prompt can never silently drift apart. The training
 target comes solely from `verified_label` — never `candidate_label` (a
 prediction) and never heuristic `evidence`/`recommendation` text (not
 something a human wrote or confirmed).
+
+## Fine-tuning a TokenLeak model
+
+See docs/TRAINING.md for the full local LoRA fine-tuning pipeline
+(`tokenleak dataset collect-claude`/`freeze`, `tokenleak train
+check`/`run`/`merge`) that produces the checkpoint directory
+`--runtime transformers --model <checkpoint> --system-name
+tokenleak_finetuned` above loads.

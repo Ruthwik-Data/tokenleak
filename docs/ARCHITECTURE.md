@@ -64,17 +64,33 @@ tokenleak benchmark compare      (deterministic vs. base model, N-way — implem
 tokenleak dataset prepare-training  (verified_label as target — training-ready, not trained on yet)
 ```
 
-And the future path once a fine-tuned TokenLeak model exists:
+And the local fine-tuning path, implemented this milestone
+(docs/TRAINING.md):
 
 ```
-Reviewed dataset + deterministic/base-model baselines
-              ↓
-    TokenLeak fine-tuned model   (not implemented — no training in this milestone)
-              ↓
-    deterministic + model findings
-              ↓
-      inspect / goal / API
+Many real Claude Code sessions
+        ↓
+tokenleak dataset collect-claude   (bulk, deduplicated candidate collection)
+        ↓
+tokenleak dataset review / validate / quality
+        ↓
+tokenleak dataset freeze           (immutable, hashed, versioned snapshot)
+        ↓
+tokenleak train check              (dataset/model/deps/hash preflight -- never raises)
+        ↓
+tokenleak train run                (real local LoRA fine-tune, train+validation only --
+        ↓                           test.jsonl is never opened here)
+models/tokenleak-model-1/          (adapter + metadata + metrics; not a merged model)
+        ↓
+tokenleak model benchmark --system-name tokenleak_finetuned   (scored on the untouched test split)
+        ↓
+tokenleak benchmark compare        (rules vs. base model vs. fine-tuned, 3-way)
 ```
+
+No training has actually been run in this repository's own environment —
+see docs/TRAINING.md's **What this environment can and can't do** for the
+honest accounting of why (missing `[train]` extras, no GPU) and how the
+pipeline is nonetheless verified end-to-end via an injectable `fit_fn`.
 
 - **Trace adapters** (`tokenleak.traces.claude.parse_claude_jsonl` today; a future
   `tokenleak.traces.codex` alongside it) turn a provider-specific transcript into a
@@ -131,35 +147,52 @@ Reviewed dataset + deterministic/base-model baselines
   overclaim. The local API is not implemented yet.
 - **The dataset workflow** (`tokenleak.dataset`) turns candidate exports into
   trustworthy ground truth without ever letting a heuristic label promote itself:
+  `tokenleak dataset collect-claude` bulk-collects candidates across many transcripts
+  (deduplicated by a stable `record_id`, never derived from a local file path);
   `tokenleak dataset review` is the only thing that sets `human_verified: true`, and
   it always preserves the original `candidate_label` alongside the human's
   `verified_label` — `tokenleak.dataset.models.is_benchmark_ready` is the single gate
-  (shared by `validate`, `split`, and the benchmark runner) for what counts as usable
-  ground truth. `tokenleak dataset split` groups by `session_id`, never by individual
-  record, so near-identical windows from one session can't leak across train/test —
-  see docs/BENCHMARK.md.
+  (shared by `validate`, `split`, `freeze`, and the benchmark runner) for what counts
+  as usable ground truth. `tokenleak dataset split`/`tokenleak dataset freeze` group by
+  `session_id`, never by individual record, so near-identical windows from one session
+  can't leak across train/test — see docs/BENCHMARK.md. `tokenleak dataset freeze`
+  additionally hashes each split (SHA-256) into a `manifest.json` so `tokenleak train
+  check` can detect a split modified after freezing — see docs/TRAINING.md.
 - **The benchmark** (`tokenleak.benchmark`) evaluates `candidate_label` against
   `verified_label` for benchmark-ready records — the deterministic baseline every
   future system (a base local model, then the fine-tuned TokenLeak model) must beat.
   It does not re-run detectors from the dataset file (a record only stores a finding's
   event *window*, not the full session) — see docs/BENCHMARK.md for why using the
   stored prediction is the more reproducible choice, not a shortcut.
-- **The model layer** (`tokenleak.models`) evaluates an existing, off-the-shelf
-  **base local model** — never a TokenLeak model; none has been fine-tuned yet, see
-  docs/MODELS.md — the same way: `tokenleak.models.base.BaseModelRunner` is the
-  runtime-agnostic interface (`check()` for availability, `classify()` for one
-  prediction), implemented today by `tokenleak.models.local.OllamaRunner` over
-  localhost HTTP only, using nothing but the standard library. `tokenleak model
-  benchmark` (`tokenleak.models.benchmark.run_model_benchmark`) reuses
-  `tokenleak.benchmark.metrics` verbatim so its results are directly comparable to
-  the deterministic baseline via `tokenleak benchmark compare`
-  (`tokenleak.benchmark.compare`), which takes a *list* of results so a third system
-  (the eventual fine-tuned TokenLeak model) needs no redesign to add. The same
-  leakage boundary that protects the benchmark protects training data prep too:
-  `tokenleak.models.prompts.build_model_input` is the one function both inference and
-  `tokenleak dataset prepare-training` build on, so a trace window is stripped of
-  `candidate_label`/`verified_label`/evidence/`window_id`/etc. in exactly one place —
-  see docs/MODELS.md and docs/DATASET.md.
+- **The model layer** (`tokenleak.models`) evaluates both an existing, off-the-shelf
+  **base local model** and a real, locally fine-tuned **TokenLeak model** (see
+  docs/MODELS.md for the naming distinction) through one interface:
+  `tokenleak.models.base.BaseModelRunner` (`check()` for availability, `classify()`
+  for one prediction), implemented by `tokenleak.models.local.OllamaRunner` over
+  localhost HTTP (stdlib only) and `tokenleak.models.local_transformers.
+  TransformersRunner` (a local in-process Hugging Face Transformers + optional PEFT
+  adapter runtime — the same runtime a `tokenleak train run` checkpoint loads
+  through, via `--system-name tokenleak_finetuned`). `tokenleak model benchmark`
+  (`tokenleak.models.benchmark.run_model_benchmark`) reuses `tokenleak.benchmark.metrics`
+  verbatim so its results are directly comparable to the deterministic baseline via
+  `tokenleak benchmark compare` (`tokenleak.benchmark.compare`), which takes a *list*
+  of results — a three-way rules/base-model/fine-tuned comparison needs no redesign.
+  The same leakage boundary that protects the benchmark protects training data prep
+  and fine-tuning itself: `tokenleak.models.prompts.build_model_input`/`build_prompt`
+  is the one function inference, `tokenleak dataset prepare-training`, *and*
+  `tokenleak.training.train.render_training_text` all build on, so a trace window is
+  stripped of `candidate_label`/`verified_label`/evidence/`window_id`/etc. in exactly
+  one place — see docs/MODELS.md and docs/DATASET.md.
+- **The training layer** (`tokenleak.training`) turns a frozen dataset
+  (`tokenleak.dataset.freeze`) into a real local LoRA fine-tuning run:
+  `tokenleak.training.environment.check_environment` (dependency/device detection
+  that never raises), `tokenleak.training.preflight.run_preflight` (dataset hash
+  verification, record counts, model path, dependency check — `tokenleak train
+  check`), and `tokenleak.training.train.run_training` (`tokenleak train run`) — which
+  reads only `train.jsonl`/`validation.jsonl` from the frozen dataset directory, never
+  `test.jsonl`. See docs/TRAINING.md for the full pipeline, why no model has actually
+  been trained in this repository's own environment, and how the pipeline is verified
+  without a GPU via an injectable `fit_fn`.
 
 ## Planned local API
 

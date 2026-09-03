@@ -115,12 +115,19 @@ benchmark JSON results (two or more) and builds a side-by-side table —
 accuracy, macro precision/recall/F1, and per-label F1 — reading only the
 fields common to both JSON contracts (`dataset`, `labels`, `macro`,
 `accuracy`, `confusion_matrix`). It doesn't care which command produced a
-given file, so `tokenleak benchmark --json` output and `tokenleak model
-benchmark --json` output compare directly, and a **third** system (the
-eventual fine-tuned TokenLeak model, benchmarked the same way) slots in by
-passing a third file — no redesign needed. If one system's saved result is
-missing a label entirely (no data for it at all), that cell renders as
-`n/a`, honestly, rather than a misleading `0.00`.
+given file, so `tokenleak benchmark --json` output, `tokenleak model
+benchmark --json` output for a base model, and the same command run against
+a `tokenleak train run` checkpoint (`--system-name tokenleak_finetuned`, see
+docs/TRAINING.md) all compare directly — a three-way comparison is just
+passing three files, no redesign needed:
+
+```bash
+tokenleak benchmark compare \
+  benchmarks/rules.json benchmarks/base-model.json benchmarks/tokenleak-model-1.json
+```
+
+If one system's saved result is missing a label entirely (no data for it at
+all), that cell renders as `n/a`, honestly, rather than a misleading `0.00`.
 
 ## Metrics
 
@@ -202,22 +209,23 @@ Straightforward to violate by accident, so stated explicitly:
   rule is a leak of the same kind as session-level leakage, just slower and
   by hand.
 
-## Future comparisons this schema is designed for
+## Three systems, one schema
 
 Both `BenchmarkResult.to_dict()` and `ModelBenchmarkResult.to_dict()`'s
-`"system"` field is the part expected to vary as more systems are
-benchmarked the same way:
+`"system"` field is the part that varies across the three systems this
+schema is designed to compare:
 
 ```
-Deterministic TokenLeak    (tokenleak benchmark — implemented)
+Deterministic TokenLeak    (tokenleak benchmark)
         vs
-Base local model           (tokenleak model benchmark — implemented, no fine-tuning)
+Base local model           (tokenleak model benchmark — no fine-tuning)
         vs
-TokenLeak fine-tuned model (future — trained on the reviewed dataset; not implemented)
+TokenLeak fine-tuned model (tokenleak model benchmark --system-name tokenleak_finetuned,
+                             against a tokenleak train run checkpoint — docs/TRAINING.md)
 ```
 
 Everything else in the JSON contract (`dataset`, `labels`, `macro`,
 `accuracy`, `confusion_matrix`) is identical across all three, so results
 are directly comparable via `tokenleak benchmark compare` without a schema
-change — a future fine-tuned-model runner only needs to write the same
-shape with a different `system.name`.
+change — a fine-tuned checkpoint benchmarked via `--runtime transformers`
+just writes the same shape with a different `system.name`.

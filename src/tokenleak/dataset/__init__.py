@@ -1,3 +1,5 @@
+from tokenleak.dataset.collect import CollectionResult, collect_claude_dataset
+from tokenleak.dataset.freeze import FreezeResult, freeze_dataset
 from tokenleak.dataset.models import (
     CANDIDATE_LABELS,
     REVIEW_STATUSES,
@@ -43,4 +45,8 @@ __all__ = [
     "build_training_record",
     "build_messages_record",
     "SUPPORTED_FORMATS",
+    "collect_claude_dataset",
+    "CollectionResult",
+    "freeze_dataset",
+    "FreezeResult",
 ]

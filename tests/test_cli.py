@@ -556,3 +556,283 @@ def test_model_and_rules_benchmarks_are_directly_comparable(monkeypatch, tmp_pat
     compare_result = CliRunner().invoke(cli, ["benchmark", "compare", str(rules_out), str(model_out)])
     assert compare_result.exit_code == 0
     assert "TOKENLEAK BENCHMARK COMPARISON" in compare_result.output
+
+
+# --- dataset collect-claude / freeze -------------------------------------
+
+CLAUDE_PROJECTS_FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "claude_projects")
+
+
+def test_dataset_collect_claude_cli(tmp_path):
+    out = tmp_path / "candidates.jsonl"
+    result = CliRunner().invoke(cli, ["dataset", "collect-claude", CLAUDE_PROJECTS_FIXTURES, "--output", str(out)])
+    assert result.exit_code == 0
+    assert "TOKENLEAK DATASET COLLECTION" in result.output
+    assert out.exists()
+
+
+def test_dataset_collect_claude_cli_redact_and_no_content_flags(tmp_path):
+    out = tmp_path / "candidates.jsonl"
+    result = CliRunner().invoke(
+        cli, ["dataset", "collect-claude", CLAUDE_PROJECTS_FIXTURES, "--output", str(out), "--redact"]
+    )
+    assert result.exit_code == 0
+    assert "redacted" in result.output
+
+
+def test_dataset_freeze_cli(tmp_path):
+    out_dir = tmp_path / "tokenleak-v1"
+    result = CliRunner().invoke(
+        cli,
+        [
+            "dataset",
+            "freeze",
+            os.path.join(DATASET_FIXTURES, "verified.jsonl"),
+            "--name",
+            "tokenleak-v1",
+            "--out",
+            str(out_dir),
+            "--seed",
+            "42",
+        ],
+    )
+    assert result.exit_code == 0
+    assert "TOKENLEAK DATASET FREEZE" in result.output
+    assert (out_dir / "manifest.json").exists()
+
+
+def test_dataset_freeze_cli_refuses_overwrite_without_force(tmp_path):
+    out_dir = tmp_path / "tokenleak-v1"
+    args = [
+        "dataset",
+        "freeze",
+        os.path.join(DATASET_FIXTURES, "verified.jsonl"),
+        "--name",
+        "tokenleak-v1",
+        "--out",
+        str(out_dir),
+    ]
+    CliRunner().invoke(cli, args)
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code != 0
+    assert "force" in result.output.lower()
+
+
+# --- train check / run / merge -------------------------------------------
+
+
+def _freeze_for_training(tmp_path, name="tokenleak-v1"):
+    out_dir = tmp_path / name
+    CliRunner().invoke(
+        cli,
+        [
+            "dataset",
+            "freeze",
+            os.path.join(DATASET_FIXTURES, "verified.jsonl"),
+            "--name",
+            name,
+            "--out",
+            str(out_dir),
+            "--seed",
+            "42",
+        ],
+    )
+    return out_dir
+
+
+def test_train_check_cli_reports_missing_extras_as_warning_not_failure(tmp_path):
+    dataset_dir = _freeze_for_training(tmp_path)
+    model_dir = tmp_path / "fake-model"
+    model_dir.mkdir()
+    result = CliRunner().invoke(cli, ["train", "check", "--dataset", str(dataset_dir), "--model", str(model_dir)])
+    assert result.exit_code == 0
+    assert "TOKENLEAK TRAINING PREFLIGHT" in result.output
+    assert "pip install" in result.output
+
+
+def test_train_check_cli_fails_on_missing_model(tmp_path):
+    dataset_dir = _freeze_for_training(tmp_path)
+    result = CliRunner().invoke(
+        cli, ["train", "check", "--dataset", str(dataset_dir), "--model", str(tmp_path / "no-such-model")]
+    )
+    assert result.exit_code != 0
+
+
+def test_train_check_cli_json_output(tmp_path):
+    dataset_dir = _freeze_for_training(tmp_path)
+    model_dir = tmp_path / "fake-model"
+    model_dir.mkdir()
+    result = CliRunner().invoke(
+        cli, ["train", "check", "--dataset", str(dataset_dir), "--model", str(model_dir), "--json"]
+    )
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["ok"] is True
+
+
+def test_train_run_cli_fails_cleanly_without_training_extras(tmp_path):
+    # This environment genuinely lacks torch/transformers/peft/datasets --
+    # `train run` must fail with a clean error, never a fabricated model,
+    # and never an uncaught traceback.
+    dataset_dir = _freeze_for_training(tmp_path)
+    model_dir = tmp_path / "fake-model"
+    model_dir.mkdir()
+    config_path = os.path.join(
+        os.path.dirname(__file__), "..", "training", "configs", "tokenleak-small.yaml"
+    )
+    output_dir = tmp_path / "model-out"
+    result = CliRunner().invoke(
+        cli,
+        [
+            "train",
+            "run",
+            "--dataset",
+            str(dataset_dir),
+            "--model",
+            str(model_dir),
+            "--config",
+            config_path,
+            "--output",
+            str(output_dir),
+        ],
+    )
+    assert result.exit_code != 0
+    assert "Training extras not installed" in result.output
+    assert "Traceback" not in result.output
+    assert not output_dir.exists()
+
+
+def test_train_run_cli_fails_preflight_before_attempting_training(tmp_path):
+    dataset_dir = _freeze_for_training(tmp_path)
+    config_path = os.path.join(
+        os.path.dirname(__file__), "..", "training", "configs", "tokenleak-small.yaml"
+    )
+    output_dir = tmp_path / "model-out"
+    result = CliRunner().invoke(
+        cli,
+        [
+            "train",
+            "run",
+            "--dataset",
+            str(dataset_dir),
+            "--model",
+            str(tmp_path / "no-such-model"),
+            "--config",
+            config_path,
+            "--output",
+            str(output_dir),
+        ],
+    )
+    assert result.exit_code != 0
+    assert "TOKENLEAK TRAINING PREFLIGHT" in result.output
+
+
+def test_train_merge_cli_requires_metadata_json(tmp_path):
+    model_dir = tmp_path / "trained-model"
+    model_dir.mkdir()
+    result = CliRunner().invoke(cli, ["train", "merge", str(model_dir), "--output", str(tmp_path / "merged")])
+    assert result.exit_code != 0
+
+
+# --- model runtime=transformers / --system-name --------------------------
+
+
+def test_model_check_transformers_runtime_reports_missing_extras(tmp_path):
+    result = CliRunner().invoke(
+        cli, ["model", "check", "--runtime", "transformers", "--model", str(tmp_path / "fake-model")]
+    )
+    assert result.exit_code != 0
+    assert "pip install" in result.output
+
+
+def test_model_classify_transformers_runtime_fails_cleanly(tmp_path):
+    path = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    result = CliRunner().invoke(
+        cli,
+        [
+            "model",
+            "classify",
+            path,
+            "--index",
+            "0",
+            "--runtime",
+            "transformers",
+            "--model",
+            str(tmp_path / "fake-model"),
+            "--system-name",
+            "tokenleak_finetuned",
+        ],
+    )
+    # transformers isn't installed here -- classify() must still complete
+    # (an invalid prediction), never crash.
+    assert result.exit_code == 0
+    assert "Traceback" not in result.output
+
+
+def test_model_benchmark_transformers_runtime_fails_fast_when_unavailable(tmp_path):
+    path = os.path.join(DATASET_FIXTURES, "benchmark_mixed.jsonl")
+    result = CliRunner().invoke(
+        cli,
+        [
+            "model",
+            "benchmark",
+            path,
+            "--runtime",
+            "transformers",
+            "--model",
+            str(tmp_path / "fake-model"),
+            "--system-name",
+            "tokenleak_finetuned",
+        ],
+    )
+    assert result.exit_code != 0
+
+
+def test_model_classify_system_name_override_with_mocked_ollama(monkeypatch):
+    _mock_ollama_available_with_model(monkeypatch)
+    path = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    result = CliRunner().invoke(
+        cli,
+        [
+            "model",
+            "classify",
+            path,
+            "--index",
+            "0",
+            "--runtime",
+            "ollama",
+            "--model",
+            "gemma3:4b",
+            "--system-name",
+            "tokenleak_finetuned",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["prediction"]["system_name"] == "tokenleak_finetuned"
+
+
+def test_model_benchmark_system_name_override_with_mocked_ollama(monkeypatch, tmp_path):
+    _mock_ollama_available_with_model(monkeypatch)
+    path = os.path.join(DATASET_FIXTURES, "benchmark_mixed.jsonl")
+    out = tmp_path / "finetuned.json"
+    result = CliRunner().invoke(
+        cli,
+        [
+            "model",
+            "benchmark",
+            path,
+            "--runtime",
+            "ollama",
+            "--model",
+            "gemma3:4b",
+            "--system-name",
+            "tokenleak_finetuned",
+            "--output",
+            str(out),
+        ],
+    )
+    assert result.exit_code == 0
+    payload = json.loads(out.read_text())
+    assert payload["system"]["name"] == "tokenleak_finetuned"

@@ -1,6 +1,52 @@
 # Changelog
 
 ## Unreleased
+- Add `tokenleak dataset collect-claude` — recursively discovers and collects
+  candidate findings from every Claude Code JSONL transcript under a directory
+  (e.g. `~/.claude/projects`) in one pass. Safe to re-run: records are deduplicated by
+  a stable `record_id` (SHA-256 over source/session/window-indices/label) that is
+  **never** derived from the local file path, so re-exporting the same session from a
+  different machine or clone is still recognized as the same record. Supports
+  `--redact`/`--no-content`.
+- Add `tokenleak dataset freeze` — turns a reviewed dataset into an immutable,
+  versioned snapshot: validates the input, keeps only benchmark-ready records, splits
+  by session (reusing the existing leakage-safe split logic), and writes
+  `full/train/validation/test.jsonl` + `manifest.json` (record/session/label counts,
+  split ratios, and a SHA-256 hash per split for later tamper detection). Refuses to
+  overwrite a non-empty output directory unless `--force`; small datasets produce
+  transparent warnings, never a refusal.
+- Add a local LoRA fine-tuning pipeline: `tokenleak train check` (dataset-hash,
+  record-count, model-path, and training-dependency preflight — works even without
+  the `[train]` extras installed, and never raises) and `tokenleak train run` (real
+  local LoRA supervised fine-tuning via Hugging Face Transformers + PEFT, reading
+  only `train.jsonl`/`validation.jsonl` from a frozen dataset — there is no code path
+  that opens `test.jsonl` during training). Writes an adapter (never a forced merge)
+  plus `metadata.json` (base model, dataset identity, dataset manifest hash, resolved
+  training config, prompt/taxonomy version, seed, timestamp) and
+  `training_metrics.json` (train/validation loss, epochs, elapsed time, example
+  counts — nothing fabricated, no energy/memory/throughput/GPU-utilization numbers
+  since none are measured). `tokenleak train merge` optionally merges an adapter into
+  a standalone checkpoint, as an explicit, separate step. Training dependencies
+  (`torch`, `transformers`, `peft`, `datasets`, `accelerate`) are an optional
+  `[train]` extra — core TokenLeak never imports them. No automatic model
+  download/upload, no hosted training, no experiment-tracking telemetry. **No model
+  has been trained in this repository's own environment** (no GPU, extras not
+  installed, confirmed via `tokenleak train check`) — the full orchestration pipeline
+  is instead verified without a GPU via an injectable `fit_fn`. See docs/TRAINING.md.
+- Add `tokenleak.models.local_transformers.TransformersRunner` — a second
+  `BaseModelRunner` implementation that loads a model directly into the local process
+  via Hugging Face Transformers, for a raw base model directory or a `tokenleak train
+  run` checkpoint (detected via `metadata.json` + `adapter/`, loaded via PEFT
+  automatically). Add `--system-name` to `model classify`/`model benchmark` to label
+  a benchmark result `tokenleak_finetuned` instead of the default
+  `base_local_model`, so the exact same command and metrics evaluate a fine-tuned
+  checkpoint as evaluate a base model.
+- `tokenleak benchmark compare` now has a real three-system exercise (rules vs. base
+  model vs. fine-tuned TokenLeak model) — no schema or code change was needed; the
+  existing N-way comparison already supported it.
+- Add `docs/TRAINING.md` documenting the full collection → review → freeze → train →
+  benchmark → compare lifecycle, and update `docs/MODELS.md`, `docs/DATASET.md`,
+  `docs/BENCHMARK.md`, and `docs/ARCHITECTURE.md` accordingly.
 - Add `tokenleak model check`/`classify`/`benchmark` — a local base-model inference
   and evaluation layer (Ollama, over localhost HTTP only, stdlib `urllib`, no new
   dependency). `check` reports runtime/model availability without ever downloading or

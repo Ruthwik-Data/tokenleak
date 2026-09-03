@@ -293,8 +293,46 @@ deterministic features (`tokenleak.models.prompts.build_model_input`), so the be
 comparison is honest. See [docs/MODELS.md](docs/MODELS.md) for the full inference
 architecture, prompt versioning, and how invalid model responses are parsed and scored.
 
-No TokenLeak model exists yet — this milestone is dataset preparation and a
-reproducible benchmark harness (rules baseline + base-model baseline), not training.
+## Local fine-tuning: a first TokenLeak model
+
+Once enough sessions are reviewed, TokenLeak can fine-tune its own small
+classifier locally — a real LoRA adapter trained via Hugging Face
+Transformers + PEFT, never a hosted training service:
+
+```bash
+# Bulk-collect candidates from many real sessions at once (dedup-safe, re-runnable)
+tokenleak dataset collect-claude ~/.claude/projects --output datasets/raw/candidates.jsonl
+
+# Freeze an immutable, hashed, versioned snapshot once reviewed
+tokenleak dataset freeze datasets/reviewed.jsonl --name tokenleak-v1 --out datasets/tokenleak-v1
+
+# Preflight: dataset hashes, record counts, model path, training deps -- never raises
+tokenleak train check --dataset datasets/tokenleak-v1 --model /path/to/local/base-model
+
+# Fine-tune (requires: pip install -e ".[train]")
+tokenleak train run --dataset datasets/tokenleak-v1 --model /path/to/local/base-model \
+  --config training/configs/tokenleak-small.yaml --output models/tokenleak-model-1
+
+# Benchmark the fine-tuned checkpoint on the untouched test split, through the
+# same BaseModelRunner interface as the base-model benchmark above
+tokenleak model benchmark datasets/tokenleak-v1/test.jsonl \
+  --runtime transformers --model models/tokenleak-model-1 \
+  --system-name tokenleak_finetuned --output benchmarks/tokenleak-model-1.json
+
+# Three-way comparison: rules vs. base model vs. fine-tuned
+tokenleak benchmark compare benchmarks/rules.json benchmarks/base-model.json \
+  benchmarks/tokenleak-model-1.json
+```
+
+`tokenleak train run` reads only `train.jsonl`/`validation.jsonl` from a
+frozen dataset — there is no code path that opens `test.jsonl` during
+training. **No model has actually been trained in this repository's own
+environment** — it has no GPU and no `[train]` extras installed, and
+`tokenleak train check`/`train run` say so plainly rather than fabricating a
+result; the full pipeline is instead verified end-to-end with an injected
+fake training function. See [docs/TRAINING.md](docs/TRAINING.md) for the
+complete lifecycle, exact commands, model metadata/provenance, and what's
+required to actually produce a checkpoint on a real machine.
 
 ## Pricing
 
@@ -322,27 +360,36 @@ a shorter prefix (`gpt-5`).
 - `inspect/` — trace-level leak detectors (`inspect_trace`) and dataset export
   (`build_dataset_records`, `write_dataset_jsonl`); reusable outside the CLI.
 - `dataset/` — the human review workflow (`run_review_cli`, `apply_review_action`),
-  validation, statistics, quality checks, session-level train/validation/test
-  splitting, and supervised-training export.
+  validation, statistics, quality checks, bulk collection across many transcripts
+  (`collect.py`), immutable hashed dataset snapshots (`freeze.py`), session-level
+  train/validation/test splitting, and supervised-training export.
 - `benchmark/` — dependency-free precision/recall/F1/confusion-matrix metrics
   (`metrics.py`), the runner that scores deterministic detectors against
   human-reviewed ground truth (`runner.py`), and multi-system comparison
   (`compare.py`).
 - `models/` — the local inference abstraction: `BaseModelRunner` (runtime-agnostic
   `check()`/`classify()`), `OllamaRunner` (localhost-only, stdlib `urllib`, no new
-  dependency), leakage-safe prompt/input building (`prompts.py`), robust response
-  parsing (`parsing.py`), and the base-model benchmark runner (`benchmark.py`).
+  dependency), `TransformersRunner` (in-process Hugging Face Transformers + optional
+  PEFT adapter, for a base model or a `tokenleak train run` checkpoint), leakage-safe
+  prompt/input building (`prompts.py`), robust response parsing (`parsing.py`), and
+  the base-model benchmark runner (`benchmark.py`).
+- `training/` — local LoRA fine-tuning: dependency/device detection
+  (`environment.py`), preflight checks (`preflight.py`), the config parser
+  (`config.py`), the training loop and model export (`train.py`, `export.py`) — see
+  docs/TRAINING.md. Only imported when `tokenleak train ...`/`--runtime transformers`
+  actually run; the `[train]` extras are optional.
 - `report.py` — formats the plain-text reports (`analyze`, `goal`, `inspect`, dataset
-  `validate`/`stats`/`split`/`quality`, `benchmark`, `model check`/`classify`/
-  `benchmark`, `benchmark compare`).
+  `validate`/`stats`/`split`/`quality`/`collect-claude`/`freeze`, `benchmark`, `model
+  check`/`classify`/`benchmark`, `benchmark compare`, `train check`/`run`).
 - `cli.py` — Click commands (`analyze`, `analyze-real`, `goal`, `inspect`, `dataset`,
-  `benchmark`, `model`).
+  `benchmark`, `model`, `train`).
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full target architecture — how
-trace ingestion, deterministic detectors, dataset review, the base-model layer, and a
-future locally fine-tuned TokenLeak model fit together behind the same `LeakFinding`
-interface, [docs/BENCHMARK.md](docs/BENCHMARK.md) for benchmark methodology, and
-[docs/MODELS.md](docs/MODELS.md) for the local inference layer specifically.
+trace ingestion, deterministic detectors, dataset review, the base-model layer, and the
+local fine-tuning pipeline fit together behind the same `LeakFinding` interface,
+[docs/BENCHMARK.md](docs/BENCHMARK.md) for benchmark methodology,
+[docs/MODELS.md](docs/MODELS.md) for the local inference layer, and
+[docs/TRAINING.md](docs/TRAINING.md) for the local fine-tuning pipeline specifically.
 
 ## Roadmap
 
@@ -358,10 +405,19 @@ interface, [docs/BENCHMARK.md](docs/BENCHMARK.md) for benchmark methodology, and
 - [x] Local base-model inference + evaluation layer (`tokenleak model`, Ollama, localhost-only)
 - [x] Base local model benchmarked against the deterministic baseline (`tokenleak benchmark compare`)
 - [x] Training-ready dataset export (`tokenleak dataset prepare-training`, not trained on yet)
+- [x] Bulk dataset collection across many sessions (`tokenleak dataset collect-claude`) and
+      immutable, hashed dataset snapshots (`tokenleak dataset freeze`)
+- [x] Local LoRA fine-tuning pipeline (`tokenleak train check`/`run`/`merge`) — real training
+      code, optional `[train]` extras; no checkpoint has been trained in this environment
+      (no GPU, extras not installed) — see docs/TRAINING.md
+- [x] Fine-tuned checkpoint served through the same model interface (`--runtime
+      transformers --system-name tokenleak_finetuned`) and 3-way benchmark comparison
 - [ ] Codex trace adapter
 - [ ] A first real, sizeable human-reviewed TokenLeak dataset
-- [ ] Local TokenLeak model (fine-tuned leak classifier)
-- [ ] Local API (`POST /v1/analyze`, `/inspect`, `/goal`, `/classify`, `GET /health`)
+- [ ] An actual trained TokenLeak model checkpoint (pipeline exists; needs a real run on
+      a machine with the `[train]` extras and a GPU)
+- [ ] Local API (`POST /v1/inspect`, `/goal`, `/classify`, `GET /health`) over the
+      deterministic engine and the (once trained) TokenLeak model
 - [ ] Live watch mode
 
 ## Development
@@ -370,6 +426,15 @@ interface, [docs/BENCHMARK.md](docs/BENCHMARK.md) for benchmark methodology, and
 pip install -e ".[dev]"
 pytest
 ruff check .
+```
+
+Local fine-tuning (`tokenleak train run`, `--runtime transformers`) needs an
+additional, optional dependency group — core TokenLeak (`analyze`/`goal`/
+`inspect`/`dataset`/the deterministic benchmark/`tokenleak model ... --runtime
+ollama`) never imports any of it:
+
+```bash
+pip install -e ".[train]"   # torch, transformers, peft, datasets, accelerate
 ```
 
 ## License

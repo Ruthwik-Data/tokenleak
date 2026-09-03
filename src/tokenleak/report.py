@@ -5,6 +5,8 @@ import click
 from tokenleak.analyzer import get_recommendations
 from tokenleak.benchmark.compare import ComparisonResult
 from tokenleak.benchmark.runner import BenchmarkResult
+from tokenleak.dataset.collect import CollectionResult
+from tokenleak.dataset.freeze import FreezeResult
 from tokenleak.dataset.quality import QualityReport
 from tokenleak.dataset.split import SplitResult
 from tokenleak.dataset.stats import DatasetStats
@@ -13,6 +15,8 @@ from tokenleak.goals.models import GoalResult
 from tokenleak.inspect.models import InspectResult
 from tokenleak.models.benchmark import ModelBenchmarkResult
 from tokenleak.models.schemas import ModelInput, ModelPrediction, RuntimeStatus
+from tokenleak.training.preflight import PreflightReport
+from tokenleak.training.train import TrainingResult
 
 _SOURCE_LABELS = {"claude_code": "Claude Code"}
 
@@ -516,4 +520,115 @@ def print_quality_report(report: QualityReport) -> None:
         lines.append("Warnings")
         for warning in report.warnings:
             lines.append(f"  ! {warning}")
+    click.echo("\n".join(lines))
+
+
+def print_collection_report(result: CollectionResult) -> None:
+    lines = [
+        "TOKENLEAK DATASET COLLECTION",
+        "-" * 40,
+        f"Files discovered         {result.files_discovered}",
+        f"Files parsed             {result.files_parsed}",
+        f"Files skipped            {result.files_skipped}",
+        f"Sessions                 {result.sessions}",
+        f"Candidate findings       {result.candidate_findings}",
+    ]
+    for label, count in sorted(result.label_counts.items()):
+        lines.append(f"  {label:<24} {count}")
+    lines.append(f"New records              {result.new_records}")
+    lines.append(f"Existing records         {result.existing_records}")
+    lines.append(f"Duplicates skipped       {result.duplicates_skipped}")
+    lines.append(f"Content mode             {result.content_mode}")
+    lines.append("Output")
+    lines.append(f"  {result.output_path}")
+    if result.warnings:
+        lines.append("Warnings")
+        for warning in result.warnings[:10]:
+            lines.append(f"  ! {warning}")
+        if len(result.warnings) > 10:
+            lines.append(f"  ... and {len(result.warnings) - 10} more")
+    click.echo("\n".join(lines))
+
+
+def print_freeze_report(result: FreezeResult) -> None:
+    manifest = result.manifest
+    lines = [
+        "TOKENLEAK DATASET FREEZE",
+        "-" * 40,
+        f"Name                     {manifest['dataset_name']}",
+        f"Records                  {manifest['record_count']}",
+        f"Sessions                 {manifest['session_count']}",
+        f"Split seed               {manifest['split_seed']}",
+        f"Content mode             {manifest['content_mode']}",
+        "Label counts",
+    ]
+    for label, count in sorted(manifest["label_counts"].items()):
+        lines.append(f"  {label:<24} {count}")
+    lines.append("Splits")
+    for split_name in ("train", "validation", "test"):
+        split_info = manifest["splits"][split_name]
+        lines.append(
+            f"  {split_name:<12} {split_info['records']:>5} records  {split_info['sessions']:>4} sessions  "
+            f"sha256={split_info['sha256'][:12]}…"
+        )
+    lines.append(f"Output directory: {result.out_dir}")
+    if manifest["warnings"]:
+        lines.append("Warnings")
+        for warning in manifest["warnings"]:
+            lines.append(f"  ! {warning}")
+    click.echo("\n".join(lines))
+
+
+def print_preflight_report(report: PreflightReport) -> None:
+    env = report.environment
+    lines = [
+        "TOKENLEAK TRAINING PREFLIGHT",
+        "-" * 40,
+        f"Dataset                  {report.dataset_name or report.dataset_dir}",
+        f"Train records            {report.train_records}",
+        f"Validation records       {report.validation_records}",
+        f"Manifest present         {'yes' if report.manifest_present else 'no'}",
+        f"Hashes match             {'yes' if report.hashes_match else 'no'}",
+        f"Model path               {report.model_path}",
+        f"Model available          {'yes' if report.model_available else 'no'}",
+        f"Training extras          {'available' if env.training_extras_available else 'missing'}",
+    ]
+    if not env.training_extras_available:
+        lines.append(f"  Missing: {', '.join(env.missing_packages)}")
+        lines.append('  Install: pip install -e ".[train]"')
+    else:
+        lines.append(f"Device                   {env.device} ({env.device_detail})")
+    if report.warnings:
+        lines.append("Warnings")
+        for warning in report.warnings:
+            lines.append(f"  ! {warning}")
+    if report.errors:
+        lines.append("Errors")
+        for error in report.errors:
+            lines.append(f"  ! {error}")
+    lines.append(f"Status                   {'OK' if report.ok else 'FAILED'}")
+    click.echo("\n".join(lines))
+
+
+def print_training_result(result: TrainingResult) -> None:
+    metrics = result.metrics
+    lines = [
+        "TOKENLEAK TRAINING COMPLETE",
+        "-" * 40,
+        f"Model name               {result.metadata['name']}",
+        f"Base model               {result.metadata['base_model']}",
+        f"Training examples        {metrics.num_train_examples}",
+        f"Validation examples      {metrics.num_validation_examples}",
+        f"Epochs completed         {metrics.epochs_completed}",
+        f"Train loss               {metrics.train_loss}",
+        f"Validation loss          {metrics.validation_loss}",
+        f"Elapsed seconds          {metrics.elapsed_seconds:.1f}",
+        f"Seed                     {result.metadata['training_seed']}",
+        "Artifacts",
+        f"  adapter:    {result.adapter_dir}",
+        f"  metadata:   {result.metadata_path}",
+        f"  metrics:    {result.metrics_path}",
+    ]
+    if result.run_dir:
+        lines.append(f"  run record: {result.run_dir}")
     click.echo("\n".join(lines))

@@ -1,0 +1,13 @@
+{"type": "user", "uuid": "u0", "timestamp": "2026-06-01T09:00:00Z", "sessionId": "sess_collect_3", "message": {"role": "user", "content": "Let's refactor billing."}}
+{"type": "assistant", "uuid": "a1", "timestamp": "2026-06-01T09:00:30Z", "sessionId": "sess_collect_3", "message": {"role": "assistant", "model": "claude-opus-4-8", "usage": {"input_tokens": 1000, "output_tokens": 150}, "content": [{"type": "text", "text": "Step 0."}]}}
+{"type": "user", "uuid": "u2", "timestamp": "2026-06-01T09:01:00Z", "sessionId": "sess_collect_3", "message": {"role": "user", "content": "Continue 1."}}
+{"type": "assistant", "uuid": "a3", "timestamp": "2026-06-01T09:01:30Z", "sessionId": "sess_collect_3", "message": {"role": "assistant", "model": "claude-opus-4-8", "usage": {"input_tokens": 1300, "output_tokens": 150}, "content": [{"type": "text", "text": "Step 1."}]}}
+{"type": "user", "uuid": "u4", "timestamp": "2026-06-01T09:02:00Z", "sessionId": "sess_collect_3", "message": {"role": "user", "content": "Continue 2."}}
+{"type": "assistant", "uuid": "a5", "timestamp": "2026-06-01T09:02:30Z", "sessionId": "sess_collect_3", "message": {"role": "assistant", "model": "claude-opus-4-8", "usage": {"input_tokens": 1700, "output_tokens": 150}, "content": [{"type": "text", "text": "Step 2."}]}}
+{"type": "user", "uuid": "u6", "timestamp": "2026-06-01T09:03:00Z", "sessionId": "sess_collect_3", "message": {"role": "user", "content": "Continue 3."}}
+{"type": "assistant", "uuid": "a7", "timestamp": "2026-06-01T09:03:30Z", "sessionId": "sess_collect_3", "message": {"role": "assistant", "model": "claude-opus-4-8", "usage": {"input_tokens": 2200, "output_tokens": 150}, "content": [{"type": "text", "text": "Step 3."}]}}
+{"type": "user", "uuid": "u8", "timestamp": "2026-06-01T09:04:00Z", "sessionId": "sess_collect_3", "message": {"role": "user", "content": "Continue 4."}}
+{"type": "assistant", "uuid": "a9", "timestamp": "2026-06-01T09:04:30Z", "sessionId": "sess_collect_3", "message": {"role": "assistant", "model": "claude-opus-4-8", "usage": {"input_tokens": 2900, "output_tokens": 150}, "content": [{"type": "text", "text": "Step 4."}]}}
+{"type": "user", "uuid": "u10", "timestamp": "2026-06-01T09:05:00Z", "sessionId": "sess_collect_3", "message": {"role": "user", "content": "Continue 5."}}
+{"type": "assistant", "uuid": "a11", "timestamp": "2026-06-01T09:05:30Z", "sessionId": "sess_collect_3", "message": {"role": "assistant", "model": "claude-opus-4-8", "usage": {"input_tokens": 3600, "output_tokens": 150}, "content": [{"type": "text", "text": "Step 5."}]}}
+{"type": "user", "uuid": "u12", "timestamp": "2026-06-01T09:06:00Z", "sessionId": "sess_collect_3", "message": {"role": "user", "content": "Continue 6."}}

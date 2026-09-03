@@ -1,0 +1,29 @@
+# TokenLeak LoRA fine-tuning config — a starting point for a 1B-4B causal LM
+# on a single local GPU or Apple Silicon (MPS) machine, on a pilot-sized
+# dataset. Not claimed to be optimal for any specific model — tune against
+# datasets/tokenleak-v1/validation.jsonl, never against test.jsonl.
+#
+# See docs/TRAINING.md for what each field means and how to choose a base
+# model. This is a flat key: value file (see
+# tokenleak.training.config.parse_simple_config) — no nesting, no lists.
+
+# Local path or already-downloaded Hugging Face repo id. TokenLeak never
+# downloads this for you — prepare it manually first (docs/TRAINING.md).
+base_model: "/path/to/your/local/base-model"
+
+# Where the trained LoRA adapter + metadata get written. Overridden by
+# `tokenleak train run --output`, which takes precedence over this value.
+output_dir: "models/tokenleak-model-1"
+
+learning_rate: 0.0002
+epochs: 3
+batch_size: 4
+gradient_accumulation_steps: 4
+
+# LoRA hyperparameters.
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+
+max_sequence_length: 2048
+seed: 42
