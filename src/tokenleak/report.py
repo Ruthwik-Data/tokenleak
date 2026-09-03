@@ -3,6 +3,10 @@ import os
 import click
 
 from tokenleak.analyzer import get_recommendations
+from tokenleak.benchmark.runner import BenchmarkResult
+from tokenleak.dataset.split import SplitResult
+from tokenleak.dataset.stats import DatasetStats
+from tokenleak.dataset.validate import ValidationResult
 from tokenleak.goals.models import GoalResult
 from tokenleak.inspect.models import InspectResult
 
@@ -253,3 +257,117 @@ def print_inspect_report(result: InspectResult, output_path: str = None):
         click.echo(f"Report saved to: {output_path}")
     else:
         click.echo(report)
+
+
+def print_validate_report(result: ValidationResult) -> None:
+    lines = [
+        "TOKENLEAK DATASET VALIDATION",
+        "-" * 30,
+        f"Records                 {result.total}",
+        f"Valid                   {result.valid}",
+        f"Invalid                 {result.invalid}",
+        f"Human verified          {result.human_verified}",
+        f"Benchmark ready         {result.benchmark_ready}",
+    ]
+    if result.errors:
+        lines.append("Errors:")
+        for line_no, message in result.errors:
+            lines.append(f"  line {line_no}  {message}")
+    click.echo("\n".join(lines))
+
+
+def print_stats_report(stats: DatasetStats) -> None:
+    lines = [
+        "TOKENLEAK DATASET",
+        "-" * 30,
+        f"Records                  {stats.total_records}",
+        f"Reviewed                 {stats.reviewed}",
+        f"Unreviewed               {stats.unreviewed}",
+        f"  Accepted               {stats.accepted}",
+        f"  Changed                {stats.changed}",
+        f"  Normal                 {stats.normal}",
+        f"  Rejected               {stats.rejected}",
+        f"  Skipped                {stats.skipped}",
+        f"Human verified           {stats.human_verified}",
+        f"Sessions                 {stats.unique_sessions}",
+    ]
+    if stats.verified_label_counts:
+        lines.append("Verified labels")
+        for label, count in sorted(stats.verified_label_counts.items(), key=lambda kv: kv[0]):
+            lines.append(f"  {label:<24} {count}")
+    if stats.candidate_label_counts:
+        lines.append("Candidate labels")
+        for label, count in sorted(stats.candidate_label_counts.items(), key=lambda kv: kv[0]):
+            lines.append(f"  {label:<24} {count}")
+    if stats.agreement_rate is not None:
+        lines.append(f"Heuristic agreement      {stats.agreement_rate * 100:.1f}%")
+    else:
+        lines.append("Heuristic agreement      n/a (no human-verified records yet)")
+    if stats.warnings:
+        lines.append("Warnings:")
+        for warning in stats.warnings:
+            lines.append(f"  - {warning}")
+    click.echo("\n".join(lines))
+
+
+def print_split_summary(paths: dict, result: SplitResult) -> None:
+    lines = ["TOKENLEAK DATASET SPLIT", "-" * 30]
+    ids = result.session_ids()
+    for name in ("train", "validation", "test"):
+        records = getattr(result, name)
+        lines.append(
+            f"{name.capitalize():<12} {len(records):>5} records  {len(ids[name]):>4} sessions  -> {paths[name]}"
+        )
+    if result.excluded_count:
+        lines.append(f"Excluded     {result.excluded_count} record(s) not benchmark-ready")
+    lines.append("Leakage check passed: no session_id appears in more than one split.")
+    if result.warnings:
+        lines.append("Warnings:")
+        for warning in result.warnings:
+            lines.append(f"  - {warning}")
+    click.echo("\n".join(lines))
+
+
+def _abbr(label: str, limit: int = 8) -> str:
+    return label if len(label) <= limit else label[:limit]
+
+
+def print_benchmark_report(result: BenchmarkResult) -> None:
+    lines = [
+        "TOKENLEAK BENCHMARK",
+        "-" * 40,
+        f"Dataset records          {result.total_records}",
+        f"Verified examples        {result.verified_examples}",
+        f"Sessions                 {result.sessions}",
+        f"Prediction mode          {result.prediction_mode}",
+        "",
+        f"{'Label':<22}{'Prec':>7}{'Recall':>9}{'F1':>7}{'Support':>9}",
+    ]
+    for label in sorted(result.labels):
+        m = result.labels[label]
+        lines.append(f"{label:<22}{m['precision']:>7.2f}{m['recall']:>9.2f}{m['f1']:>7.2f}{m['support']:>9}")
+    lines.append("")
+    lines.append(f"{'Macro precision':<22}{result.macro['precision']:>7.2f}")
+    lines.append(f"{'Macro recall':<22}{result.macro['recall']:>7.2f}")
+    lines.append(f"{'Macro F1':<22}{result.macro['f1']:>7.2f}")
+    lines.append(f"{'Accuracy':<22}{result.accuracy:>7.2f}")
+
+    labels = sorted(result.labels)
+    if labels:
+        lines.append("")
+        lines.append("Confusion matrix (rows = verified, columns = predicted):")
+        col_width = max(6, max(len(_abbr(label)) for label in labels))
+        header = " " * 22 + "".join(f"{_abbr(label):>{col_width + 2}}" for label in labels)
+        lines.append(header)
+        for true_label in labels:
+            row = result.confusion_matrix.get(true_label, {})
+            cells = "".join(f"{row.get(pred, 0):>{col_width + 2}}" for pred in labels)
+            lines.append(f"{true_label:<22}{cells}")
+
+    if result.warnings:
+        lines.append("")
+        lines.append("Warnings:")
+        for warning in result.warnings:
+            lines.append(f"  - {warning}")
+
+    click.echo("\n".join(lines))

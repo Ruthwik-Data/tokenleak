@@ -26,6 +26,28 @@
   unknown-model policy.
 - Update `docs/ARCHITECTURE.md` and the README with the trace-ingestion architecture
   and dataset-preparation workflow.
+- Add `tokenleak dataset review` — a local, resumable, terminal-only human review
+  workflow for dataset candidates. Never overwrites `candidate_label`; adds
+  `verified_label`, `review_status` (`accepted`/`changed`/`normal`/`rejected`/
+  `skipped`), `reviewed_at`, and `review_method` instead, so a benchmark can always
+  compare a detector's real prediction against a human's real judgment.
+- Add `tokenleak dataset validate` — structural/semantic validation of a dataset JSONL
+  file (schema version, required fields, label taxonomy, non-negative numeric fields,
+  session/window identifiers), with a non-zero exit code on any invalid record.
+- Add `tokenleak dataset stats` — review progress, label counts, unique-session count,
+  and heuristic/human agreement rate.
+- Add `tokenleak dataset split` — deterministic (seeded) train/validation/test split of
+  benchmark-ready records, always by `session_id` (never by individual record), with an
+  automatic leakage check that raises loudly if any session ever ends up in more than
+  one split.
+- Add `tokenleak benchmark` — evaluates deterministic detectors' stored predictions
+  (`candidate_label`) against human-reviewed ground truth (`verified_label`): per-label
+  precision/recall/F1/support, macro averages, accuracy, and a confusion matrix, with
+  `--json` output designed to stay stable as a future base local model and fine-tuned
+  TokenLeak model are benchmarked the same way. Implemented without scikit-learn.
+- Add `tokenleak.dataset` and `tokenleak.benchmark` packages, and `docs/BENCHMARK.md`
+  documenting methodology, known limitations, and the rules that keep the benchmark
+  honest (no auto-promoted labels, no tuning against the test split, etc).
 
 ## 0.1.0 — 2026-07-02
 - First packaged release: pip-installable CLI with a `tokenleak` console entry point.

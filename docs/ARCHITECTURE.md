@@ -36,10 +36,29 @@ LeakFinding[]
 inspect / goal / dataset export
 ```
 
-And the future path once a reviewed dataset exists:
+Turning candidate findings into a trustworthy dataset — implemented this milestone —
+looks like this:
 
 ```
-LeakFinding[] + reviewed dataset
+LeakFinding[] (candidate_label)
+        ↓
+tokenleak inspect --export-dataset
+        ↓
+Candidate dataset (JSONL, human_verified=false)
+        ↓
+tokenleak dataset review        (human sets verified_label, never touches candidate_label)
+        ↓
+tokenleak dataset validate / stats
+        ↓
+tokenleak dataset split          (by session_id — see docs/BENCHMARK.md)
+        ↓
+tokenleak benchmark              (candidate_label vs verified_label — the deterministic baseline)
+```
+
+And the future path once that reviewed dataset and its benchmark baseline exist:
+
+```
+Reviewed dataset + deterministic baseline
               ↓
       TokenLeak local model
               ↓
@@ -101,6 +120,23 @@ LeakFinding[] + reviewed dataset
   needs semantic judgment a threshold rule can't provide honestly; it's left as a
   named candidate for the future model rather than faked with a heuristic that would
   overclaim. The local API is not implemented yet.
+- **The dataset workflow** (`tokenleak.dataset`) turns candidate exports into
+  trustworthy ground truth without ever letting a heuristic label promote itself:
+  `tokenleak dataset review` is the only thing that sets `human_verified: true`, and
+  it always preserves the original `candidate_label` alongside the human's
+  `verified_label` — `tokenleak.dataset.models.is_benchmark_ready` is the single gate
+  (shared by `validate`, `split`, and the benchmark runner) for what counts as usable
+  ground truth. `tokenleak dataset split` groups by `session_id`, never by individual
+  record, so near-identical windows from one session can't leak across train/test —
+  see docs/BENCHMARK.md.
+- **The benchmark** (`tokenleak.benchmark`) evaluates `candidate_label` against
+  `verified_label` for benchmark-ready records — the deterministic baseline every
+  future system (a base local model, then the fine-tuned TokenLeak model) must beat.
+  It does not re-run detectors from the dataset file (a record only stores a finding's
+  event *window*, not the full session) — see docs/BENCHMARK.md for why using the
+  stored prediction is the more reproducible choice, not a shortcut. No model exists
+  yet; this milestone only establishes the baseline and the harness that will compare
+  future systems against it and each other.
 
 ## Planned local API
 

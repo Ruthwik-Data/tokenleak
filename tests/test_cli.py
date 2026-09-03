@@ -189,3 +189,100 @@ def test_inspect_export_dataset_with_redact(tmp_path):
 def test_inspect_missing_file_exits_nonzero():
     result = CliRunner().invoke(cli, ["inspect", "/no/such/trace.jsonl"])
     assert result.exit_code != 0
+
+
+DATASET_FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "datasets")
+
+
+def test_dataset_validate_valid_file():
+    path = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    result = CliRunner().invoke(cli, ["dataset", "validate", path])
+    assert result.exit_code == 0
+    assert "TOKENLEAK DATASET VALIDATION" in result.output
+    assert "Benchmark ready         14" in result.output
+
+
+def test_dataset_validate_invalid_file_exits_nonzero():
+    path = os.path.join(DATASET_FIXTURES, "invalid.jsonl")
+    result = CliRunner().invoke(cli, ["dataset", "validate", path])
+    assert result.exit_code != 0
+    assert "Errors:" in result.output
+
+
+def test_dataset_stats_report():
+    path = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    result = CliRunner().invoke(cli, ["dataset", "stats", path])
+    assert result.exit_code == 0
+    assert "TOKENLEAK DATASET" in result.output
+    assert "Heuristic agreement" in result.output
+
+
+def test_dataset_split_writes_three_files(tmp_path):
+    path = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    out = tmp_path / "splits"
+    result = CliRunner().invoke(cli, ["dataset", "split", path, "--out", str(out), "--seed", "42"])
+    assert result.exit_code == 0
+    assert "Leakage check passed" in result.output
+    assert (out / "train.jsonl").exists()
+    assert (out / "validation.jsonl").exists()
+    assert (out / "test.jsonl").exists()
+
+
+def test_dataset_review_via_stdin(tmp_path):
+    src = os.path.join(DATASET_FIXTURES, "review_candidates.jsonl")
+    path = tmp_path / "candidates.jsonl"
+    path.write_bytes(open(src, "rb").read())
+    result = CliRunner().invoke(cli, ["dataset", "review", str(path)], input="a\nn\nr\ns\na\n")
+    assert result.exit_code == 0
+    assert "Reviewed 5 record(s)" in result.output
+
+    reviewed = [json.loads(line) for line in path.read_text().splitlines()]
+    assert reviewed[0]["review_status"] == "accepted"
+    assert reviewed[2]["review_status"] == "rejected"
+
+
+def test_benchmark_text_report():
+    path = os.path.join(DATASET_FIXTURES, "benchmark_perfect.jsonl")
+    result = CliRunner().invoke(cli, ["benchmark", path])
+    assert result.exit_code == 0
+    assert "TOKENLEAK BENCHMARK" in result.output
+    assert "Accuracy" in result.output
+    assert "1.00" in result.output
+
+
+def test_benchmark_json_output():
+    path = os.path.join(DATASET_FIXTURES, "benchmark_mixed.jsonl")
+    result = CliRunner().invoke(cli, ["benchmark", path, "--json"])
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["dataset"]["verified_examples"] == 9
+
+
+def test_benchmark_from_split_test_file(tmp_path):
+    verified = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    out = tmp_path / "splits"
+    CliRunner().invoke(cli, ["dataset", "split", verified, "--out", str(out), "--seed", "42"])
+    result = CliRunner().invoke(cli, ["benchmark", str(out / "test.jsonl")])
+    assert result.exit_code == 0
+    assert "TOKENLEAK BENCHMARK" in result.output
+
+
+def test_full_dataset_pipeline_end_to_end(tmp_path):
+    trace = os.path.join(TRACE_FIXTURES, "retry_storm.jsonl")
+    candidates = tmp_path / "candidates.jsonl"
+
+    export = CliRunner().invoke(cli, ["inspect", trace, "--export-dataset", str(candidates)])
+    assert export.exit_code == 0
+
+    review = CliRunner().invoke(cli, ["dataset", "review", str(candidates)], input="a\na\n")
+    assert review.exit_code == 0
+
+    validate = CliRunner().invoke(cli, ["dataset", "validate", str(candidates)])
+    assert validate.exit_code == 0
+
+    stats = CliRunner().invoke(cli, ["dataset", "stats", str(candidates)])
+    assert stats.exit_code == 0
+
+    bench = CliRunner().invoke(cli, ["benchmark", str(candidates)])
+    assert bench.exit_code == 0
+    assert "TOKENLEAK BENCHMARK" in bench.output

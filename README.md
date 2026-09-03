@@ -221,10 +221,44 @@ the export.
 being used as supervised training data.** They come from the same deterministic
 detectors as `tokenleak inspect`'s report — not from a model, and not from a person.
 Every record ships with `"human_verified": false`; nothing in TokenLeak ever sets it to
-`true` on its own. See [docs/DATASET.md](docs/DATASET.md) for the full schema, label
-meanings, and the human review workflow this is meant to feed.
+`true` on its own.
 
-No TokenLeak model exists yet — this is dataset preparation, not training.
+Review, validate, summarize, and split that dataset entirely locally — no web UI:
+
+```bash
+# Review candidates one at a time in the terminal (resumable — safe to stop and restart)
+tokenleak dataset review datasets/candidate.jsonl
+
+# Check the file is well-formed; exits non-zero if not
+tokenleak dataset validate datasets/candidate.jsonl
+
+# See review progress and label counts
+tokenleak dataset stats datasets/candidate.jsonl
+
+# Split into train/validation/test BY SESSION (never by individual record —
+# this is what prevents near-identical windows from leaking across sets)
+tokenleak dataset split datasets/candidate.jsonl --out datasets/splits --seed 42
+
+# Benchmark the deterministic detectors against the held-out test split
+tokenleak benchmark datasets/splits/test.jsonl
+```
+
+`tokenleak dataset review` never overwrites the original `candidate_label` — it adds a
+separate `verified_label` plus `review_status` (`accepted` / `changed` / `normal` /
+`rejected` / `skipped`), so the benchmark can always compare the deterministic
+detector's real prediction against a human's real judgment, never against itself.
+
+`tokenleak benchmark` reports precision/recall/F1 per label, macro averages, accuracy,
+and a confusion matrix (also via `--json`) — the deterministic baseline that a future
+base local model, and eventually a fine-tuned TokenLeak model, will need to beat. See
+[docs/DATASET.md](docs/DATASET.md) for the full schema, review workflow, and taxonomy,
+and [docs/BENCHMARK.md](docs/BENCHMARK.md) for methodology, known limitations (e.g. why
+`normal` can't yet score a true positive), and the rules that keep the benchmark honest
+(never tune against the test split, never auto-promote a heuristic label to ground
+truth).
+
+No TokenLeak model exists yet — this milestone is dataset preparation and a
+reproducible benchmark harness, not training.
 
 ## Pricing
 
@@ -251,13 +285,20 @@ a shorter prefix (`gpt-5`).
   `Goal`, `GoalResult`, `GoalStatus`) used by both `goal` and `inspect`.
 - `inspect/` — trace-level leak detectors (`inspect_trace`) and dataset export
   (`build_dataset_records`, `write_dataset_jsonl`); reusable outside the CLI.
-- `report.py` — formats the plain-text reports (`analyze`, `goal`, `inspect`).
-- `cli.py` — Click commands (`analyze`, `analyze-real`, `goal`, `inspect`).
+- `dataset/` — the human review workflow (`run_review_cli`, `apply_review_action`),
+  validation, statistics, and session-level train/validation/test splitting.
+- `benchmark/` — dependency-free precision/recall/F1/confusion-matrix metrics
+  (`metrics.py`) and the runner that scores deterministic detectors against
+  human-reviewed ground truth (`runner.py`).
+- `report.py` — formats the plain-text reports (`analyze`, `goal`, `inspect`, dataset
+  `validate`/`stats`/`split`, `benchmark`).
+- `cli.py` — Click commands (`analyze`, `analyze-real`, `goal`, `inspect`, `dataset`,
+  `benchmark`).
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full target architecture — how
-trace ingestion, deterministic detectors, and a future locally fine-tuned TokenLeak
-model fit together behind the same `LeakFinding` interface, and the local API surface
-that `goal` and `inspect`'s JSON output are designed to become.
+trace ingestion, deterministic detectors, dataset review, and a future locally
+fine-tuned TokenLeak model fit together behind the same `LeakFinding` interface, and
+[docs/BENCHMARK.md](docs/BENCHMARK.md) for the benchmark methodology in depth.
 
 ## Roadmap
 
@@ -267,9 +308,12 @@ that `goal` and `inspect`'s JSON output are designed to become.
 - [x] Goal engine (`tokenleak goal`)
 - [x] Claude Code JSONL trace ingestion + `tokenleak inspect`
 - [x] Dataset-ready export for future fine-tuning (`--export-dataset`, unreviewed)
+- [x] Human review workflow (`tokenleak dataset review`, resumable, local-only)
+- [x] Dataset validation, statistics, and session-level train/validation/test split
+- [x] Reproducible deterministic benchmark harness (`tokenleak benchmark`)
 - [ ] Codex trace adapter
-- [ ] Human-reviewed TokenLeak dataset
-- [ ] TokenLeak benchmark
+- [ ] A first real, sizeable human-reviewed TokenLeak dataset
+- [ ] Base local model benchmarked against the deterministic baseline
 - [ ] Local TokenLeak model (fine-tuned leak classifier)
 - [ ] Local API (`POST /v1/analyze`, `/inspect`, `/goal`, `/classify`, `GET /health`)
 - [ ] Live watch mode

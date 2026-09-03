@@ -45,7 +45,11 @@ use a fresh path to start over.
   "estimated_wasted_cost": 0.00775,
   "recommendation": "Cap identical retries and stop after repeated unchanged failure.",
   "human_verified": false,
-  "redacted": false
+  "redacted": false,
+  "verified_label": null,
+  "review_status": "unreviewed",
+  "reviewed_at": null,
+  "review_method": null
 }
 ```
 
@@ -57,13 +61,14 @@ use a fresh path to start over.
 | `window_id` | A stable-ish identifier for this specific window: `{session_id}:{candidate_label}:{first_event_index}`. Not guaranteed unique across re-exports if detector logic changes. |
 | `events` | The normalized `TraceEvent` objects (see `tokenleak.traces.models.TraceEvent`) that the finding's evidence is based on — enough to reproduce *why* the detector fired, without dumping the entire trace. |
 | `features` | The full session-level feature dict from `tokenleak.features.traces.compute_trace_features` — same numbers a future model would train on as input features. |
-| `candidate_label` | The detector type that produced this record — see **Label meanings** below. This is the proposed classification label, not a confirmed one. |
+| `candidate_label` | The detector type that produced this record — see **Label meanings** below. This is the proposed classification label, not a confirmed one, and reviewing a record never changes it. |
 | `severity` | `"low"` / `"medium"` / `"high"`, from the same heuristic used in the CLI report. |
 | `confidence` | Always `1.0` for today's deterministic detectors. A future model-produced finding would carry a real (lower) confidence. |
 | `evidence` | The structured evidence dict backing the finding — the numbers a human reviewer needs to agree or disagree with the label. |
 | `estimated_wasted_tokens` / `estimated_wasted_cost` | The detector's own estimate. Cost is `0.0` whenever no known-priced model could be attached to the estimate — see **Heuristic vs. verified** below; it is never a guess. |
-| `human_verified` | **Always `false` on export.** See **Human review workflow**. |
+| `human_verified` | `false` until a human reviews the record (see **Review fields** below); export itself never sets this to `true`. |
 | `redacted` | Whether `--redact` was used for this export. |
+| `verified_label` / `review_status` / `reviewed_at` / `review_method` | Set by `tokenleak dataset review` — see **Review fields**. `null`/`"unreviewed"` on a fresh export. |
 
 ## Label meanings
 
@@ -104,26 +109,169 @@ correct":
    confirmed the flagged behavior was actually wasteful in context. That's
    what `human_verified` is for.
 
+## Review fields
+
+Reviewing a candidate never overwrites `candidate_label` — the original
+deterministic detector output. Instead it adds:
+
+| Field | Meaning |
+|---|---|
+| `verified_label` | The human's judgment: a value from `VERIFIED_LABELS` (every `candidate_label` value, plus `"normal"`), or `null` if not yet reviewed or rejected. |
+| `review_status` | One of `unreviewed` (default), `accepted`, `changed`, `normal`, `rejected`, `skipped`. See below. |
+| `reviewed_at` | ISO 8601 UTC timestamp of the review action, or `null`. |
+| `review_method` | Always `"human_cli"` once reviewed — no other review path exists yet. No personal identity field is recorded. |
+
+A record exported before these fields existed (or freshly exported today,
+which still only ever sets `human_verified: false`) is treated identically
+to one explicitly marked `review_status: "unreviewed"` —
+`tokenleak.dataset.models.ensure_review_fields` fills in the defaults
+wherever a dataset file is read.
+
+### review_status meanings
+
+| Status | Meaning | `human_verified` | `verified_label` |
+|---|---|---|---|
+| `unreviewed` | Never looked at. | `false` | `null` |
+| `accepted` | The candidate label is correct. | `true` | = `candidate_label` |
+| `changed` | The window is a real example, but of a *different* label. | `true` | the corrected label |
+| `normal` | The detector fired, but this window isn't actually a problem — a false positive. | `true` | `"normal"` |
+| `rejected` | The window itself isn't a usable example (bad extraction, ambiguous, corrupted) — not a judgment about the label. | `false` | `null` |
+| `skipped` | Reviewer deferred; come back to it later. | unchanged | unchanged |
+
+**The benchmark must never evaluate a detector against its own output.**
+`candidate_label` (the prediction) and `verified_label` (the ground truth)
+are two separate fields precisely so this can't happen by accident — see
+docs/BENCHMARK.md.
+
 ## Human review workflow
 
-1. Export candidates from real traces: `tokenleak inspect session.jsonl
-   --export-dataset datasets/candidates.jsonl` (repeat across many
-   sessions/traces to build up volume in one file).
-2. A human reviewer opens `datasets/candidates.jsonl`, reads each record's
-   `events` + `evidence`, and decides whether `candidate_label` is correct
-   for that window.
-3. Confirmed records get `human_verified` flipped to `true` (and, if the
-   label was wrong, corrected) in a **copy** of the record — this export
-   tool never sets `human_verified: true` itself, on principle: an
-   automated export should never be able to claim its own output as
-   ground truth.
-4. Only `human_verified: true` records are candidates for use as supervised
-   fine-tuning data. Unreviewed records stay clearly marked as such and
-   should not be trained on.
+```bash
+tokenleak dataset review datasets/candidates.jsonl
+```
 
-There is no tooling for step 2–3 yet (no review UI) — for now this is a
-manual JSONL edit. That's expected to change once volume makes it worth
-building.
+A local, terminal-only review loop — no web UI, no external dependency. For
+each still-`unreviewed` record it shows progress (`[N/total]`), source,
+session and window identifiers, the candidate label and severity, evidence,
+estimated wasted tokens/cost, and a compact preview of the trace events the
+finding is based on, then prompts:
+
+```
+[a]ccept  [c]hange  [n]ormal  [r]eject  [s]kip  [q]uit
+```
+
+`[c]` (change) prompts for a replacement label from the supported taxonomy
+(by number or name). Progress is written back to the **same file** after
+*every* action, not just on quit — an interrupted session (Ctrl-C, a crash,
+closing the terminal) never loses already-reviewed examples. Running the
+command again on the same path resumes automatically: only records still at
+`review_status: "unreviewed"` are shown.
+
+The v1 supported taxonomy for `verified_label` is exactly:
+
+```
+normal
+retry_storm
+duplicate_tool_call
+context_bloat
+runaway_loop
+excessive_output
+```
+
+`unproductive_exploration` is deliberately **not** offered as a review
+choice yet — no deterministic detector produces it as a candidate, and
+adding it to the taxonomy without a real detector or a deliberately
+hand-authored example would just be inventing ground truth. It stays
+documented in docs/ARCHITECTURE.md as a named candidate for a future
+model-driven detector.
+
+## Validating a dataset
+
+```bash
+tokenleak dataset validate datasets/candidates.jsonl
+```
+
+Checks every line for: valid JSON, a supported `schema_version`, all
+required fields present, a `candidate_label` in the known detector-label
+set, a `verified_label` in the full taxonomy whenever `human_verified` is
+`true`, a recognized `review_status`, non-negative numeric fields
+(`estimated_wasted_tokens`, `estimated_wasted_cost`, and `confidence` in
+`[0, 1]`), and a non-empty `session_id`/`window_id`. Every problem found is
+reported with its line number — nothing is silently dropped. Exits non-zero
+if any record is invalid.
+
+## Dataset statistics
+
+```bash
+tokenleak dataset stats datasets/candidates.jsonl
+```
+
+Reports total/reviewed/unreviewed counts, the breakdown by `review_status`,
+the human-verified count, the number of unique sessions, counts by
+`verified_label` and by `candidate_label`, and the **heuristic agreement
+rate**: among human-verified records, the fraction where `verified_label ==
+candidate_label`. A `normal` reclassification is always a disagreement by
+construction (no detector ever outputs `"normal"` as its candidate label) —
+see docs/BENCHMARK.md for why that's an expected, documented property of
+this dataset, not a bug.
+
+## Splitting into train/validation/test
+
+```bash
+tokenleak dataset split datasets/verified.jsonl --out datasets/splits --seed 42
+```
+
+Only benchmark-ready records (`human_verified: true`, non-rejected, valid
+`verified_label`) are eligible. **Splitting happens by `session_id`, never
+by individual record** — every example from one session always lands in
+the same split, even if that session produced several overlapping findings.
+Splitting by record instead would let near-identical windows from the same
+session leak across train and test, inflating any future model's apparent
+performance without it actually generalizing. `tokenleak dataset split`
+verifies this itself after splitting and raises loudly if any session_id
+ever appears in more than one output file.
+
+Default ratios are 70% train / 15% validation / 15% test; override with
+`--train`/`--validation`/`--test` (must sum to 1.0). `--seed` (default 42)
+makes the session shuffle — and therefore the whole split — deterministic:
+the same input file and seed always produce the same three files.
+
+**Tiny datasets**: ratios are converted to whole *session* counts, rounded,
+with any rounding shortfall absorbed by test first, then validation, then
+train — so counts always sum exactly and never go negative. A dataset with
+only 1-2 benchmark-ready sessions will end up with some splits empty (a
+warning is printed); a session is *never* broken across sets just to avoid
+that. Prioritizing session integrity over perfect class balance is
+intentional — see docs/BENCHMARK.md.
+
+## Building the dataset, end to end
+
+```bash
+# 1. Export candidates from a real Claude Code session
+tokenleak inspect ~/.claude/projects/.../session.jsonl \
+  --export-dataset datasets/candidates.jsonl
+
+# 2. Review them (resumable — safe to stop and restart)
+tokenleak dataset review datasets/candidates.jsonl
+
+# 3. Check the file is well-formed
+tokenleak dataset validate datasets/candidates.jsonl
+
+# 4. See where review stands
+tokenleak dataset stats datasets/candidates.jsonl
+
+# 5. Split into train/validation/test by session
+tokenleak dataset split datasets/candidates.jsonl \
+  --out datasets/splits \
+  --seed 42
+
+# 6. Benchmark the deterministic detectors against the held-out test split
+tokenleak benchmark datasets/splits/test.jsonl
+```
+
+Repeat steps 1-2 across many sessions to build up volume before splitting.
+See docs/BENCHMARK.md for what the benchmark measures, its known
+limitations, and the rules that keep it honest (never tune against the test
+split, never turn a heuristic label into ground truth automatically, etc).
 
 ## Privacy and redaction
 
