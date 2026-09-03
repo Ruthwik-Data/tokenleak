@@ -2,11 +2,13 @@
 
 `tokenleak benchmark <dataset.jsonl>` measures how well the current
 deterministic detectors (`tokenleak.goals.engine`, `tokenleak.inspect.engine`)
-agree with human-reviewed ground truth. This is the baseline every future
-system — a small base local model, then the fine-tuned TokenLeak model —
-must beat. **No such model exists yet.** This document describes the
-methodology and its known limitations, and the rules that keep the
-benchmark honest as those future systems get compared against it.
+agree with human-reviewed ground truth. `tokenleak model benchmark` measures
+the same thing for an existing, off-the-shelf **base local model** (see
+docs/MODELS.md — not a TokenLeak model; none has been fine-tuned yet), using
+the identical metric definitions so the two are directly comparable via
+`tokenleak benchmark compare`. This document describes both, their known
+limitations, and the rules that keep them honest as more systems get
+compared this way.
 
 ## What gets evaluated
 
@@ -61,10 +63,64 @@ The consequence: under today's architecture, the deterministic system's
 prediction for a `"normal"`-labeled example is always some leak type — never
 `"normal"` itself — so `normal`'s precision and recall are structurally
 stuck reporting the false-positive rate, never a genuine true-positive rate.
-This is expected, not a bug, and the benchmark does not paper over it. A
-future detector or model that can predict `"normal"` directly (e.g. by
-scoring windows where nothing fired) would change this — out of scope for
-this milestone.
+This is expected, not a bug, and the benchmark does not paper over it.
+
+**This is exactly the gap `tokenleak model benchmark` can close.** A model
+is never restricted to "some detector already fired" the way a candidate
+record's origin is — given a trace window, it can answer `normal` directly.
+Whether an actual base model does this *well* is an empirical question this
+benchmark exists to answer, not something assumed in its favor.
+
+## Base local model benchmark
+
+```bash
+tokenleak model benchmark datasets/splits/test.jsonl --runtime ollama --model gemma3:4b \
+  --output benchmarks/gemma3-4b-base.json
+```
+
+Same `is_benchmark_ready` gate, same `tokenleak.benchmark.metrics` functions
+(precision/recall/F1/macro/accuracy/confusion-matrix) as the deterministic
+benchmark above — the only difference is where the prediction comes from:
+each benchmark-ready record's `ModelInput` (built by
+`tokenleak.models.prompts.build_model_input`, which never exposes
+`candidate_label`/`verified_label`/evidence/etc. — see docs/MODELS.md) is
+classified live, once per record, by the configured local runtime.
+
+Two things the deterministic benchmark doesn't have to report:
+
+- **Invalid predictions.** A malformed, unparseable, or unsupported-label
+  response is never coerced into a guess — it's marked invalid and, for
+  scoring purposes, **counts as wrong**: it becomes a missed prediction for
+  the record's true label (via an internal sentinel that matches no real
+  label), never a fabricated correct or incorrect *specific* label. Both
+  the count and rate are reported (`invalid_predictions`,
+  `invalid_prediction_rate`) so a high invalid rate is visible on its own,
+  not hidden inside a merely-mediocre accuracy number.
+- **Latency.** `latency_ms.{mean,p50,p95}`, measured directly around each
+  classification call. Never estimated or fabricated for records that
+  weren't actually classified — an empty or all-invalid run reports `0.0`
+  for every latency stat rather than a misleading placeholder.
+
+Fails fast, before classifying anything, if the runtime or model isn't
+available — see docs/MODELS.md for exact error behavior.
+
+## Comparing benchmark results
+
+```bash
+tokenleak benchmark compare benchmarks/rules.json benchmarks/gemma3-4b-base.json
+```
+
+`tokenleak.benchmark.compare.compare_benchmarks` takes a **list** of parsed
+benchmark JSON results (two or more) and builds a side-by-side table —
+accuracy, macro precision/recall/F1, and per-label F1 — reading only the
+fields common to both JSON contracts (`dataset`, `labels`, `macro`,
+`accuracy`, `confusion_matrix`). It doesn't care which command produced a
+given file, so `tokenleak benchmark --json` output and `tokenleak model
+benchmark --json` output compare directly, and a **third** system (the
+eventual fine-tuned TokenLeak model, benchmarked the same way) slots in by
+passing a third file — no redesign needed. If one system's saved result is
+missing a label entirely (no data for it at all), that cell renders as
+`n/a`, honestly, rather than a misleading `0.00`.
 
 ## Metrics
 
@@ -133,11 +189,14 @@ Straightforward to violate by accident, so stated explicitly:
   detector's logic and re-running the benchmark to check, or sending more
   examples through review — never hand-editing `verified_label` to match
   what a detector already predicts.
-- **Never tune detector thresholds against the test split.** Use
-  `validation.jsonl` for that. The test split exists to produce one honest,
-  reportable number per candidate system (deterministic baseline today;
-  base local model and fine-tuned TokenLeak model later) — tuning against
-  it defeats the purpose of having a held-out set at all.
+- **Never tune detector thresholds — or a model's prompt — against the test
+  split.** Use `validation.jsonl` for that. The test split exists to
+  produce one honest, reportable number per candidate system (deterministic
+  baseline, base local model, and the eventual fine-tuned TokenLeak model)
+  — tuning against it, including iterating `TOKENLEAK_CLASSIFIER_PROMPT_V1`
+  against test-split failures, defeats the purpose of having a held-out set
+  at all. A revised prompt is a new prompt *version* (docs/MODELS.md),
+  evaluated against validation first.
 - **Never use the test split to invent new heuristics.** A pattern noticed
   only by staring at test-split failures and turned into a new detector
   rule is a leak of the same kind as session-level leakage, just slower and
@@ -145,20 +204,20 @@ Straightforward to violate by accident, so stated explicitly:
 
 ## Future comparisons this schema is designed for
 
-`BenchmarkResult.to_dict()`'s `"system"` field (currently always
-`{"name": "deterministic_tokenleak", "mode": "stored_prediction"}`) is the
-part expected to vary as more systems are benchmarked the same way:
+Both `BenchmarkResult.to_dict()` and `ModelBenchmarkResult.to_dict()`'s
+`"system"` field is the part expected to vary as more systems are
+benchmarked the same way:
 
 ```
-Deterministic TokenLeak   (this milestone)
+Deterministic TokenLeak    (tokenleak benchmark — implemented)
         vs
-Base local model          (future — a small pretrained model, unmodified)
+Base local model           (tokenleak model benchmark — implemented, no fine-tuning)
         vs
-TokenLeak fine-tuned model (future — trained on the reviewed dataset)
+TokenLeak fine-tuned model (future — trained on the reviewed dataset; not implemented)
 ```
 
 Everything else in the JSON contract (`dataset`, `labels`, `macro`,
-`accuracy`, `confusion_matrix`) is designed to stay identical across all
-three, so results become directly comparable without a schema change: run
-`tokenleak benchmark test.jsonl` today for the deterministic baseline: a
-future model runner writes the same shape with a different `system.name`.
+`accuracy`, `confusion_matrix`) is identical across all three, so results
+are directly comparable via `tokenleak benchmark compare` without a schema
+change — a future fine-tuned-model runner only needs to write the same
+shape with a different `system.name`.

@@ -52,15 +52,24 @@ tokenleak dataset validate / stats
         ↓
 tokenleak dataset split          (by session_id — see docs/BENCHMARK.md)
         ↓
-tokenleak benchmark              (candidate_label vs verified_label — the deterministic baseline)
+   ┌────┴────┐
+   ↓         ↓
+tokenleak   tokenleak model benchmark   (base local model — Ollama; not a TokenLeak model, see docs/MODELS.md)
+benchmark        ↓
+   ↓        ModelInput (candidate_label/verified_label/window_id stripped — docs/MODELS.md)
+   └────┬────┘
+        ↓
+tokenleak benchmark compare      (deterministic vs. base model, N-way — implemented this milestone)
+        ↓
+tokenleak dataset prepare-training  (verified_label as target — training-ready, not trained on yet)
 ```
 
-And the future path once that reviewed dataset and its benchmark baseline exist:
+And the future path once a fine-tuned TokenLeak model exists:
 
 ```
-Reviewed dataset + deterministic baseline
+Reviewed dataset + deterministic/base-model baselines
               ↓
-      TokenLeak local model
+    TokenLeak fine-tuned model   (not implemented — no training in this milestone)
               ↓
     deterministic + model findings
               ↓
@@ -134,9 +143,23 @@ Reviewed dataset + deterministic baseline
   future system (a base local model, then the fine-tuned TokenLeak model) must beat.
   It does not re-run detectors from the dataset file (a record only stores a finding's
   event *window*, not the full session) — see docs/BENCHMARK.md for why using the
-  stored prediction is the more reproducible choice, not a shortcut. No model exists
-  yet; this milestone only establishes the baseline and the harness that will compare
-  future systems against it and each other.
+  stored prediction is the more reproducible choice, not a shortcut.
+- **The model layer** (`tokenleak.models`) evaluates an existing, off-the-shelf
+  **base local model** — never a TokenLeak model; none has been fine-tuned yet, see
+  docs/MODELS.md — the same way: `tokenleak.models.base.BaseModelRunner` is the
+  runtime-agnostic interface (`check()` for availability, `classify()` for one
+  prediction), implemented today by `tokenleak.models.local.OllamaRunner` over
+  localhost HTTP only, using nothing but the standard library. `tokenleak model
+  benchmark` (`tokenleak.models.benchmark.run_model_benchmark`) reuses
+  `tokenleak.benchmark.metrics` verbatim so its results are directly comparable to
+  the deterministic baseline via `tokenleak benchmark compare`
+  (`tokenleak.benchmark.compare`), which takes a *list* of results so a third system
+  (the eventual fine-tuned TokenLeak model) needs no redesign to add. The same
+  leakage boundary that protects the benchmark protects training data prep too:
+  `tokenleak.models.prompts.build_model_input` is the one function both inference and
+  `tokenleak dataset prepare-training` build on, so a trace window is stripped of
+  `candidate_label`/`verified_label`/evidence/`window_id`/etc. in exactly one place —
+  see docs/MODELS.md and docs/DATASET.md.
 
 ## Planned local API
 

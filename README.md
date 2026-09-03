@@ -235,12 +235,18 @@ tokenleak dataset validate datasets/candidate.jsonl
 # See review progress and label counts
 tokenleak dataset stats datasets/candidate.jsonl
 
+# Check dataset quality: label support, imbalance, duplicates — no opaque "score"
+tokenleak dataset quality datasets/candidate.jsonl
+
 # Split into train/validation/test BY SESSION (never by individual record —
 # this is what prevents near-identical windows from leaking across sets)
 tokenleak dataset split datasets/candidate.jsonl --out datasets/splits --seed 42
 
 # Benchmark the deterministic detectors against the held-out test split
 tokenleak benchmark datasets/splits/test.jsonl
+
+# Prepare a supervised training export (not trained on yet — see below)
+tokenleak dataset prepare-training datasets/splits/train.jsonl --output datasets/training/train.jsonl
 ```
 
 `tokenleak dataset review` never overwrites the original `candidate_label` — it adds a
@@ -249,16 +255,46 @@ separate `verified_label` plus `review_status` (`accepted` / `changed` / `normal
 detector's real prediction against a human's real judgment, never against itself.
 
 `tokenleak benchmark` reports precision/recall/F1 per label, macro averages, accuracy,
-and a confusion matrix (also via `--json`) — the deterministic baseline that a future
-base local model, and eventually a fine-tuned TokenLeak model, will need to beat. See
-[docs/DATASET.md](docs/DATASET.md) for the full schema, review workflow, and taxonomy,
-and [docs/BENCHMARK.md](docs/BENCHMARK.md) for methodology, known limitations (e.g. why
-`normal` can't yet score a true positive), and the rules that keep the benchmark honest
-(never tune against the test split, never auto-promote a heuristic label to ground
-truth).
+and a confusion matrix (also via `--json`) — the deterministic baseline every other
+system gets measured against. See [docs/DATASET.md](docs/DATASET.md) for the full
+schema, review workflow, and taxonomy, and [docs/BENCHMARK.md](docs/BENCHMARK.md) for
+methodology, known limitations (e.g. why `normal` can't score a true positive for the
+*deterministic* system), and the rules that keep every benchmark honest (never tune
+against the test split, never auto-promote a heuristic label to ground truth).
+
+## Evaluating a local base model
+
+Before fine-tuning anything, TokenLeak can benchmark an existing, off-the-shelf small
+model — a **base local model**, never called "the TokenLeak model" until one is
+actually fine-tuned (none exists yet) — against the same held-out test split, fully
+locally via [Ollama](https://ollama.com):
+
+```bash
+# Is the runtime (and model) available? Never auto-installed or downloaded.
+tokenleak model check --runtime ollama --model gemma3:4b
+
+# Debug one example before running a full benchmark
+tokenleak model classify datasets/candidate.jsonl --index 0 --runtime ollama --model gemma3:4b
+
+# Benchmark it the same way as the rules baseline, and save the result
+tokenleak model benchmark datasets/splits/test.jsonl --runtime ollama --model gemma3:4b \
+  --output benchmarks/base-model.json
+
+# Compare head-to-head
+tokenleak benchmark compare benchmarks/rules.json benchmarks/base-model.json
+```
+
+localhost-only, always: passing a non-local `--endpoint` is refused before any request
+is made, there is no hosted-inference fallback, and nothing is downloaded or started
+automatically — if Ollama isn't running, you get a clear error, not a silent switch to
+something else. The model never sees `candidate_label`, `verified_label`,
+`review_status`, or the detector's own evidence text — only the raw trace window and
+deterministic features (`tokenleak.models.prompts.build_model_input`), so the benchmark
+comparison is honest. See [docs/MODELS.md](docs/MODELS.md) for the full inference
+architecture, prompt versioning, and how invalid model responses are parsed and scored.
 
 No TokenLeak model exists yet — this milestone is dataset preparation and a
-reproducible benchmark harness, not training.
+reproducible benchmark harness (rules baseline + base-model baseline), not training.
 
 ## Pricing
 
@@ -286,19 +322,27 @@ a shorter prefix (`gpt-5`).
 - `inspect/` — trace-level leak detectors (`inspect_trace`) and dataset export
   (`build_dataset_records`, `write_dataset_jsonl`); reusable outside the CLI.
 - `dataset/` — the human review workflow (`run_review_cli`, `apply_review_action`),
-  validation, statistics, and session-level train/validation/test splitting.
+  validation, statistics, quality checks, session-level train/validation/test
+  splitting, and supervised-training export.
 - `benchmark/` — dependency-free precision/recall/F1/confusion-matrix metrics
-  (`metrics.py`) and the runner that scores deterministic detectors against
-  human-reviewed ground truth (`runner.py`).
+  (`metrics.py`), the runner that scores deterministic detectors against
+  human-reviewed ground truth (`runner.py`), and multi-system comparison
+  (`compare.py`).
+- `models/` — the local inference abstraction: `BaseModelRunner` (runtime-agnostic
+  `check()`/`classify()`), `OllamaRunner` (localhost-only, stdlib `urllib`, no new
+  dependency), leakage-safe prompt/input building (`prompts.py`), robust response
+  parsing (`parsing.py`), and the base-model benchmark runner (`benchmark.py`).
 - `report.py` — formats the plain-text reports (`analyze`, `goal`, `inspect`, dataset
-  `validate`/`stats`/`split`, `benchmark`).
+  `validate`/`stats`/`split`/`quality`, `benchmark`, `model check`/`classify`/
+  `benchmark`, `benchmark compare`).
 - `cli.py` — Click commands (`analyze`, `analyze-real`, `goal`, `inspect`, `dataset`,
-  `benchmark`).
+  `benchmark`, `model`).
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full target architecture — how
-trace ingestion, deterministic detectors, dataset review, and a future locally
-fine-tuned TokenLeak model fit together behind the same `LeakFinding` interface, and
-[docs/BENCHMARK.md](docs/BENCHMARK.md) for the benchmark methodology in depth.
+trace ingestion, deterministic detectors, dataset review, the base-model layer, and a
+future locally fine-tuned TokenLeak model fit together behind the same `LeakFinding`
+interface, [docs/BENCHMARK.md](docs/BENCHMARK.md) for benchmark methodology, and
+[docs/MODELS.md](docs/MODELS.md) for the local inference layer specifically.
 
 ## Roadmap
 
@@ -309,11 +353,13 @@ fine-tuned TokenLeak model fit together behind the same `LeakFinding` interface,
 - [x] Claude Code JSONL trace ingestion + `tokenleak inspect`
 - [x] Dataset-ready export for future fine-tuning (`--export-dataset`, unreviewed)
 - [x] Human review workflow (`tokenleak dataset review`, resumable, local-only)
-- [x] Dataset validation, statistics, and session-level train/validation/test split
+- [x] Dataset validation, statistics, quality checks, and session-level train/validation/test split
 - [x] Reproducible deterministic benchmark harness (`tokenleak benchmark`)
+- [x] Local base-model inference + evaluation layer (`tokenleak model`, Ollama, localhost-only)
+- [x] Base local model benchmarked against the deterministic baseline (`tokenleak benchmark compare`)
+- [x] Training-ready dataset export (`tokenleak dataset prepare-training`, not trained on yet)
 - [ ] Codex trace adapter
 - [ ] A first real, sizeable human-reviewed TokenLeak dataset
-- [ ] Base local model benchmarked against the deterministic baseline
 - [ ] Local TokenLeak model (fine-tuned leak classifier)
 - [ ] Local API (`POST /v1/analyze`, `/inspect`, `/goal`, `/classify`, `GET /health`)
 - [ ] Live watch mode

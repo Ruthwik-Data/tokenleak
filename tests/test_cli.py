@@ -286,3 +286,273 @@ def test_full_dataset_pipeline_end_to_end(tmp_path):
     bench = CliRunner().invoke(cli, ["benchmark", str(candidates)])
     assert bench.exit_code == 0
     assert "TOKENLEAK BENCHMARK" in bench.output
+
+
+BENCHMARK_FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "benchmarks")
+
+
+def test_dataset_quality_report():
+    path = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    result = CliRunner().invoke(cli, ["dataset", "quality", path])
+    assert result.exit_code == 0
+    assert "TOKENLEAK DATASET QUALITY" in result.output
+    assert "Label support" in result.output
+
+
+def test_dataset_prepare_training(tmp_path):
+    path = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    out = tmp_path / "train.jsonl"
+    result = CliRunner().invoke(cli, ["dataset", "prepare-training", path, "--output", str(out)])
+    assert result.exit_code == 0
+    assert out.exists()
+    lines = out.read_text().splitlines()
+    assert len(lines) == 14
+    for line in lines:
+        record = json.loads(line)
+        assert record["schema_version"] == "1.0"
+        assert "candidate_label" not in json.dumps(record["input"])
+
+
+def test_dataset_prepare_training_messages_format(tmp_path):
+    path = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    out = tmp_path / "train_messages.jsonl"
+    result = CliRunner().invoke(
+        cli, ["dataset", "prepare-training", path, "--output", str(out), "--format", "messages"]
+    )
+    assert result.exit_code == 0
+    record = json.loads(out.read_text().splitlines()[0])
+    assert "messages" in record
+
+
+def test_dataset_prepare_training_refuses_overwrite_without_force(tmp_path):
+    path = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    out = tmp_path / "train.jsonl"
+    out.write_text("existing content\n")
+    result = CliRunner().invoke(cli, ["dataset", "prepare-training", path, "--output", str(out)])
+    assert result.exit_code != 0
+    assert out.read_text() == "existing content\n"
+
+
+def test_dataset_prepare_training_force_overwrites(tmp_path):
+    path = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    out = tmp_path / "train.jsonl"
+    out.write_text("existing content\n")
+    result = CliRunner().invoke(cli, ["dataset", "prepare-training", path, "--output", str(out), "--force"])
+    assert result.exit_code == 0
+    assert "existing content" not in out.read_text()
+
+
+def test_benchmark_compare_two_files():
+    rules = os.path.join(BENCHMARK_FIXTURES, "rules.json")
+    base_model = os.path.join(BENCHMARK_FIXTURES, "base_model.json")
+    result = CliRunner().invoke(cli, ["benchmark", "compare", rules, base_model])
+    assert result.exit_code == 0
+    assert "TOKENLEAK BENCHMARK COMPARISON" in result.output
+    assert "deterministic_tokenleak" in result.output
+
+
+def test_benchmark_compare_json():
+    rules = os.path.join(BENCHMARK_FIXTURES, "rules.json")
+    base_model = os.path.join(BENCHMARK_FIXTURES, "base_model.json")
+    result = CliRunner().invoke(cli, ["benchmark", "compare", rules, base_model, "--json"])
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert len(payload["systems"]) == 2
+
+
+def test_benchmark_direct_file_still_works_alongside_compare():
+    # The DefaultGroup fallback must not interfere with `compare`.
+    path = os.path.join(DATASET_FIXTURES, "benchmark_mixed.jsonl")
+    result = CliRunner().invoke(cli, ["benchmark", path])
+    assert result.exit_code == 0
+    assert "TOKENLEAK BENCHMARK" in result.output
+    assert "COMPARISON" not in result.output
+
+
+def test_benchmark_run_explicit_subcommand():
+    path = os.path.join(DATASET_FIXTURES, "benchmark_mixed.jsonl")
+    result = CliRunner().invoke(cli, ["benchmark", "run", path])
+    assert result.exit_code == 0
+    assert "TOKENLEAK BENCHMARK" in result.output
+
+
+def test_benchmark_compare_malformed_json_file(tmp_path):
+    rules = os.path.join(BENCHMARK_FIXTURES, "rules.json")
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not valid json")
+    result = CliRunner().invoke(cli, ["benchmark", "compare", rules, str(bad)])
+    assert result.exit_code != 0
+
+
+def test_benchmark_compare_requires_two_files():
+    rules = os.path.join(BENCHMARK_FIXTURES, "rules.json")
+    result = CliRunner().invoke(cli, ["benchmark", "compare", rules])
+    assert result.exit_code != 0
+
+
+# --- model CLI commands: runtime is always mocked, no real Ollama ---------
+
+
+def _mock_ollama_unreachable(monkeypatch):
+    import urllib.error
+
+    def fake_urlopen(request, timeout=None):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+
+def _mock_ollama_available_with_model(monkeypatch, model="gemma3:4b"):
+    import json as _json
+
+    class _Resp:
+        def __init__(self, payload):
+            self._body = _json.dumps(payload).encode()
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(request, timeout=None):
+        if request.full_url.endswith("/api/tags"):
+            return _Resp({"models": [{"name": model}]})
+        return _Resp({"message": {"content": _json.dumps({"label": "normal", "confidence": 0.5, "reason": "ok"})}})
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+
+def test_model_check_reports_unavailable(monkeypatch):
+    _mock_ollama_unreachable(monkeypatch)
+    result = CliRunner().invoke(cli, ["model", "check", "--runtime", "ollama", "--model", "gemma3:4b"])
+    assert result.exit_code != 0
+    assert "unavailable" in result.output
+    assert "Start Ollama locally" in result.output
+
+
+def test_model_check_available(monkeypatch):
+    _mock_ollama_available_with_model(monkeypatch)
+    result = CliRunner().invoke(cli, ["model", "check", "--runtime", "ollama", "--model", "gemma3:4b"])
+    assert result.exit_code == 0
+    assert "available" in result.output
+
+
+def test_model_check_rejects_non_localhost_endpoint():
+    result = CliRunner().invoke(
+        cli, ["model", "check", "--runtime", "ollama", "--model", "gemma3:4b", "--endpoint", "http://example.com"]
+    )
+    assert result.exit_code != 0
+    assert "localhost" in result.output.lower()
+
+
+def test_model_classify_with_mocked_runtime(monkeypatch):
+    _mock_ollama_available_with_model(monkeypatch)
+    path = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    result = CliRunner().invoke(
+        cli, ["model", "classify", path, "--index", "0", "--runtime", "ollama", "--model", "gemma3:4b"]
+    )
+    assert result.exit_code == 0
+    assert "TOKENLEAK MODEL CLASSIFY" in result.output
+    assert "Predicted label    normal" in result.output
+    assert "ground truth" in result.output
+
+
+def test_model_classify_out_of_range_index():
+    path = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    result = CliRunner().invoke(
+        cli, ["model", "classify", path, "--index", "999", "--runtime", "ollama", "--model", "gemma3:4b"]
+    )
+    assert result.exit_code != 0
+
+
+def test_model_classify_json_output_excludes_ground_truth_from_input(monkeypatch):
+    _mock_ollama_available_with_model(monkeypatch)
+    path = os.path.join(DATASET_FIXTURES, "verified.jsonl")
+    result = CliRunner().invoke(
+        cli, ["model", "classify", path, "--index", "0", "--runtime", "ollama", "--model", "gemma3:4b", "--json"]
+    )
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert "candidate_label" not in json.dumps(payload["input"])
+    assert "prediction" in payload
+
+
+def test_model_benchmark_fails_fast_when_runtime_unavailable(monkeypatch):
+    _mock_ollama_unreachable(monkeypatch)
+    path = os.path.join(DATASET_FIXTURES, "benchmark_mixed.jsonl")
+    result = CliRunner().invoke(cli, ["model", "benchmark", path, "--runtime", "ollama", "--model", "gemma3:4b"])
+    assert result.exit_code != 0
+    assert "not available" in result.output.lower() or "not reachable" in result.output.lower()
+
+
+def test_model_benchmark_with_mocked_runtime(monkeypatch, tmp_path):
+    _mock_ollama_available_with_model(monkeypatch)
+    path = os.path.join(DATASET_FIXTURES, "benchmark_mixed.jsonl")
+    out = tmp_path / "base-model.json"
+    result = CliRunner().invoke(
+        cli,
+        ["model", "benchmark", path, "--runtime", "ollama", "--model", "gemma3:4b", "--output", str(out)],
+    )
+    assert result.exit_code == 0
+    assert out.exists()
+    payload = json.loads(out.read_text())
+    assert payload["system"]["name"] == "base_local_model"
+    assert payload["system"]["runtime"] == "ollama"
+
+
+def test_model_benchmark_refuses_overwrite_without_force(monkeypatch, tmp_path):
+    _mock_ollama_available_with_model(monkeypatch)
+    path = os.path.join(DATASET_FIXTURES, "benchmark_mixed.jsonl")
+    out = tmp_path / "base-model.json"
+    out.write_text("existing")
+    result = CliRunner().invoke(
+        cli, ["model", "benchmark", path, "--runtime", "ollama", "--model", "gemma3:4b", "--output", str(out)]
+    )
+    assert result.exit_code != 0
+    assert out.read_text() == "existing"
+
+
+def test_model_benchmark_json_output(monkeypatch):
+    _mock_ollama_available_with_model(monkeypatch)
+    path = os.path.join(DATASET_FIXTURES, "benchmark_mixed.jsonl")
+    result = CliRunner().invoke(
+        cli, ["model", "benchmark", path, "--runtime", "ollama", "--model", "gemma3:4b", "--json"]
+    )
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert "invalid_prediction_rate" in payload
+    assert "latency_ms" in payload
+
+
+def test_model_and_rules_benchmarks_are_directly_comparable(monkeypatch, tmp_path):
+    """End-to-end proof the two JSON contracts interoperate with compare."""
+    rules_out = tmp_path / "rules.json"
+    rules_result = CliRunner().invoke(
+        cli, ["benchmark", os.path.join(DATASET_FIXTURES, "benchmark_mixed.jsonl"), "--json"]
+    )
+    rules_out.write_text(rules_result.output)
+
+    _mock_ollama_available_with_model(monkeypatch)
+    model_out = tmp_path / "base_model.json"
+    CliRunner().invoke(
+        cli,
+        [
+            "model",
+            "benchmark",
+            os.path.join(DATASET_FIXTURES, "benchmark_mixed.jsonl"),
+            "--runtime",
+            "ollama",
+            "--model",
+            "gemma3:4b",
+            "--output",
+            str(model_out),
+        ],
+    )
+
+    compare_result = CliRunner().invoke(cli, ["benchmark", "compare", str(rules_out), str(model_out)])
+    assert compare_result.exit_code == 0
+    assert "TOKENLEAK BENCHMARK COMPARISON" in compare_result.output

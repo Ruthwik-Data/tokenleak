@@ -3,12 +3,16 @@ import os
 import click
 
 from tokenleak.analyzer import get_recommendations
+from tokenleak.benchmark.compare import ComparisonResult
 from tokenleak.benchmark.runner import BenchmarkResult
+from tokenleak.dataset.quality import QualityReport
 from tokenleak.dataset.split import SplitResult
 from tokenleak.dataset.stats import DatasetStats
 from tokenleak.dataset.validate import ValidationResult
 from tokenleak.goals.models import GoalResult
 from tokenleak.inspect.models import InspectResult
+from tokenleak.models.benchmark import ModelBenchmarkResult
+from tokenleak.models.schemas import ModelInput, ModelPrediction, RuntimeStatus
 
 _SOURCE_LABELS = {"claude_code": "Claude Code"}
 
@@ -332,6 +336,43 @@ def _abbr(label: str, limit: int = 8) -> str:
     return label if len(label) <= limit else label[:limit]
 
 
+def _label_metrics_table(labels_dict: dict) -> list[str]:
+    lines = [f"{'Label':<22}{'Prec':>7}{'Recall':>9}{'F1':>7}{'Support':>9}"]
+    for label in sorted(labels_dict):
+        m = labels_dict[label]
+        lines.append(f"{label:<22}{m['precision']:>7.2f}{m['recall']:>9.2f}{m['f1']:>7.2f}{m['support']:>9}")
+    return lines
+
+
+def _macro_accuracy_lines(macro: dict, acc: float) -> list[str]:
+    return [
+        f"{'Macro precision':<22}{macro['precision']:>7.2f}",
+        f"{'Macro recall':<22}{macro['recall']:>7.2f}",
+        f"{'Macro F1':<22}{macro['f1']:>7.2f}",
+        f"{'Accuracy':<22}{acc:>7.2f}",
+    ]
+
+
+def _confusion_matrix_lines(matrix: dict, labels: list[str]) -> list[str]:
+    if not labels:
+        return []
+    lines = ["Confusion matrix (rows = verified, columns = predicted):"]
+    col_width = max(6, max(len(_abbr(label)) for label in labels))
+    header = " " * 22 + "".join(f"{_abbr(label):>{col_width + 2}}" for label in labels)
+    lines.append(header)
+    for true_label in labels:
+        row = matrix.get(true_label, {})
+        cells = "".join(f"{row.get(pred, 0):>{col_width + 2}}" for pred in labels)
+        lines.append(f"{true_label:<22}{cells}")
+    return lines
+
+
+def _warning_lines(warnings: list[str]) -> list[str]:
+    if not warnings:
+        return []
+    return ["Warnings:"] + [f"  - {w}" for w in warnings]
+
+
 def print_benchmark_report(result: BenchmarkResult) -> None:
     lines = [
         "TOKENLEAK BENCHMARK",
@@ -341,33 +382,138 @@ def print_benchmark_report(result: BenchmarkResult) -> None:
         f"Sessions                 {result.sessions}",
         f"Prediction mode          {result.prediction_mode}",
         "",
-        f"{'Label':<22}{'Prec':>7}{'Recall':>9}{'F1':>7}{'Support':>9}",
     ]
-    for label in sorted(result.labels):
-        m = result.labels[label]
-        lines.append(f"{label:<22}{m['precision']:>7.2f}{m['recall']:>9.2f}{m['f1']:>7.2f}{m['support']:>9}")
+    lines += _label_metrics_table(result.labels)
     lines.append("")
-    lines.append(f"{'Macro precision':<22}{result.macro['precision']:>7.2f}")
-    lines.append(f"{'Macro recall':<22}{result.macro['recall']:>7.2f}")
-    lines.append(f"{'Macro F1':<22}{result.macro['f1']:>7.2f}")
-    lines.append(f"{'Accuracy':<22}{result.accuracy:>7.2f}")
+    lines += _macro_accuracy_lines(result.macro, result.accuracy)
 
     labels = sorted(result.labels)
     if labels:
         lines.append("")
-        lines.append("Confusion matrix (rows = verified, columns = predicted):")
-        col_width = max(6, max(len(_abbr(label)) for label in labels))
-        header = " " * 22 + "".join(f"{_abbr(label):>{col_width + 2}}" for label in labels)
-        lines.append(header)
-        for true_label in labels:
-            row = result.confusion_matrix.get(true_label, {})
-            cells = "".join(f"{row.get(pred, 0):>{col_width + 2}}" for pred in labels)
-            lines.append(f"{true_label:<22}{cells}")
+        lines += _confusion_matrix_lines(result.confusion_matrix, labels)
 
     if result.warnings:
         lines.append("")
-        lines.append("Warnings:")
-        for warning in result.warnings:
-            lines.append(f"  - {warning}")
+        lines += _warning_lines(result.warnings)
 
+    click.echo("\n".join(lines))
+
+
+def print_model_check_report(status: RuntimeStatus) -> None:
+    lines = [
+        f"Runtime            {status.runtime}",
+        f"Endpoint           {status.endpoint}",
+        f"Model              {status.model}",
+    ]
+    if not status.available:
+        lines.append("Status             unavailable")
+        click.echo("\n".join(lines))
+        click.echo("")
+        click.echo(status.detail or f"Local {status.runtime} runtime not available.")
+        return
+    if status.model_available is False:
+        lines.append("Status             model not found")
+        click.echo("\n".join(lines))
+        click.echo("")
+        click.echo(status.detail)
+        return
+    lines.append("Status             available")
+    click.echo("\n".join(lines))
+
+
+def print_model_classify_report(
+    model_input: ModelInput, prediction: ModelPrediction, *, verified_label: str | None = None
+) -> None:
+    lines = [
+        "TOKENLEAK MODEL CLASSIFY",
+        "-" * 40,
+        f"Source             {model_input.source}",
+        f"Events             {len(model_input.events)}",
+        f"Runtime            {prediction.runtime}",
+        f"Model              {prediction.model}",
+        f"Prompt version     {prediction.prompt_version}",
+        f"Latency            {prediction.latency_ms:.0f} ms",
+        "",
+    ]
+    if prediction.valid:
+        lines.append(f"Predicted label    {prediction.label}")
+        if prediction.confidence is not None:
+            lines.append(f"Confidence         {prediction.confidence:.2f}")
+        if prediction.reason:
+            lines.append(f"Reason             {prediction.reason}")
+    else:
+        lines.append(f"INVALID PREDICTION ({prediction.error})")
+        if prediction.error_detail:
+            lines.append(f"Detail             {prediction.error_detail}")
+    if verified_label is not None:
+        lines.append("")
+        lines.append(f"Verified label     {verified_label}  (ground truth — not shown to the model)")
+    click.echo("\n".join(lines))
+
+
+def print_model_benchmark_report(result: ModelBenchmarkResult) -> None:
+    lines = [
+        "TOKENLEAK MODEL BENCHMARK",
+        "-" * 40,
+        f"System                   {result.system_name}",
+        f"Runtime                  {result.runtime}",
+        f"Model                    {result.model}",
+        f"Prompt version           {result.prompt_version}",
+        f"Dataset records          {result.total_records}",
+        f"Verified examples        {result.verified_examples}",
+        f"Sessions                 {result.sessions}",
+        f"Invalid predictions      {result.invalid_predictions} ({result.invalid_prediction_rate * 100:.1f}%)",
+        f"Latency (ms)             mean {result.latency_ms['mean']:.0f}  "
+        f"p50 {result.latency_ms['p50']:.0f}  p95 {result.latency_ms['p95']:.0f}",
+        "",
+    ]
+    lines += _label_metrics_table(result.labels)
+    lines.append("")
+    lines += _macro_accuracy_lines(result.macro, result.accuracy)
+
+    labels = sorted(result.labels)
+    if labels:
+        lines.append("")
+        lines += _confusion_matrix_lines(result.confusion_matrix, labels)
+
+    if result.warnings:
+        lines.append("")
+        lines += _warning_lines(result.warnings)
+
+    click.echo("\n".join(lines))
+
+
+def print_benchmark_comparison(comparison: ComparisonResult) -> None:
+    lines = ["TOKENLEAK BENCHMARK COMPARISON", "-" * 40]
+    col_width = max(16, max((len(name) for name in comparison.systems), default=16) + 2)
+    header = f"{'Metric':<22}" + "".join(f"{name:>{col_width}}" for name in comparison.systems)
+    lines.append(header)
+    lines.append(f"{'Accuracy':<22}" + "".join(f"{v:>{col_width}.2f}" for v in comparison.accuracy))
+    lines.append(f"{'Macro Precision':<22}" + "".join(f"{v:>{col_width}.2f}" for v in comparison.macro["precision"]))
+    lines.append(f"{'Macro Recall':<22}" + "".join(f"{v:>{col_width}.2f}" for v in comparison.macro["recall"]))
+    lines.append(f"{'Macro F1':<22}" + "".join(f"{v:>{col_width}.2f}" for v in comparison.macro["f1"]))
+    for label in sorted(comparison.labels):
+        row = comparison.labels[label]
+        cells = "".join(f"{v:>{col_width}.2f}" if v is not None else f"{'n/a':>{col_width}}" for v in row)
+        lines.append(f"{label + ' F1':<22}{cells}")
+    if comparison.warnings:
+        lines.append("")
+        lines += _warning_lines(comparison.warnings)
+    click.echo("\n".join(lines))
+
+
+def print_quality_report(report: QualityReport) -> None:
+    lines = [
+        "TOKENLEAK DATASET QUALITY",
+        "-" * 40,
+        f"Verified examples        {report.verified_examples}",
+        f"Sessions                 {report.sessions}",
+        "Label support",
+    ]
+    for label, count in sorted(report.label_support.items()):
+        lines.append(f"  {label:<24} {count}")
+    if report.warnings:
+        lines.append("Warnings")
+        for warning in report.warnings:
+            lines.append(f"  ! {warning}")
     click.echo("\n".join(lines))

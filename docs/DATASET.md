@@ -243,6 +243,75 @@ warning is printed); a session is *never* broken across sets just to avoid
 that. Prioritizing session integrity over perfect class balance is
 intentional — see docs/BENCHMARK.md.
 
+## Dataset quality checks
+
+```bash
+tokenleak dataset quality datasets/candidates.jsonl
+```
+
+Transparent checks over the benchmark-ready subset — **no single opaque
+"quality score"**, only plain, traceable counts:
+
+- Label support (and a warning below a fixed threshold, currently 20, or
+  when a label has zero examples yet).
+- Duplicate `window_id`s.
+- "Near-identical" record groups — same `session_id`, `verified_label`, and
+  tool/target sequence — a simple, documented rule
+  (`tokenleak.dataset.quality._content_signature`), not fuzzy matching.
+- Missing event windows or missing deterministic features on a
+  benchmark-ready record (both should be impossible from a normal
+  `tokenleak inspect --export-dataset` export; a warning here usually means
+  a hand-edited or corrupted record).
+- Session concentration: whether a small number of sessions account for
+  more than half the dataset, which would make a "representative" sample
+  misleading regardless of raw example count.
+
+## Preparing a supervised training export
+
+```bash
+tokenleak dataset prepare-training datasets/splits/train.jsonl --output datasets/training/train.jsonl
+```
+
+Converts benchmark-ready records (the same `is_benchmark_ready` gate as
+`validate`/`split`/`benchmark`) into a training format that's independent
+of review/benchmark bookkeeping — see **Preventing label leakage** below
+for what's excluded. Two formats:
+
+- `canonical` (default): TokenLeak's own stable shape —
+  `{"schema_version", "task", "input", "target"}`, where `input` is exactly
+  `ModelInput.to_prompt_dict()` (the same function `tokenleak model
+  classify`/`benchmark` use for inference) and `target` is
+  `{"label": verified_label, "severity": ...}`.
+- `messages` (`--format messages`): a `{"messages": [system, user,
+  assistant]}` chat array, generated from the same `build_model_input`/
+  `build_prompt` — built for common fine-tuning frameworks, but this does
+  not couple the dataset to Ollama or any other runtime; it's plain JSON.
+
+**The primary v1 training target is classification** (`target.label`).
+Heuristic `evidence`/`recommendation` text is never included as if it were
+a human-verified explanation — nothing in today's review workflow collects
+free-text confirmation, so including that text would misrepresent a
+detector's own guess as verified ground truth. This stays true even for
+`--format messages`: the assistant message is exactly
+`{"label": verified_label}`, nothing more.
+
+## Preventing label leakage
+
+Both model inference (`tokenleak model classify`/`benchmark`) and training
+export build on the same `tokenleak.models.prompts.build_model_input`, so
+there is exactly one place this boundary is enforced. It never includes:
+
+`candidate_label`, `verified_label`, `review_status`, `human_verified`,
+`evidence`, `severity`, `recommendation`, `estimated_wasted_tokens`,
+`estimated_wasted_cost` — and, easy to overlook, `window_id` and
+`session_id`. **`window_id` embeds `candidate_label` in its own string**
+(e.g. `"sess_1:retry_storm:6"`), so it's excluded from rendered model input
+even though it's kept on the internal `ModelInput` object for TokenLeak's
+own bookkeeping. `tests/test_model_input.py` asserts this directly against
+both synthetic and real fixture records — including checking the fully
+rendered prompt text, not just the structured input dict, since a
+leak could otherwise hide inside string formatting. See docs/MODELS.md.
+
 ## Building the dataset, end to end
 
 ```bash
@@ -256,22 +325,35 @@ tokenleak dataset review datasets/candidates.jsonl
 # 3. Check the file is well-formed
 tokenleak dataset validate datasets/candidates.jsonl
 
-# 4. See where review stands
-tokenleak dataset stats datasets/candidates.jsonl
+# 4. Inspect quality: support, imbalance, duplicates
+tokenleak dataset quality datasets/candidates.jsonl
 
 # 5. Split into train/validation/test by session
 tokenleak dataset split datasets/candidates.jsonl \
   --out datasets/splits \
   --seed 42
 
-# 6. Benchmark the deterministic detectors against the held-out test split
-tokenleak benchmark datasets/splits/test.jsonl
+# 6. Rules baseline
+tokenleak benchmark datasets/splits/test.jsonl --json > benchmarks/rules.json
+
+# 7. Check the local model runtime, then run the base-model baseline
+tokenleak model check --runtime ollama --model gemma3:4b
+tokenleak model benchmark datasets/splits/test.jsonl --runtime ollama --model gemma3:4b \
+  --output benchmarks/base-model.json
+
+# 8. Compare
+tokenleak benchmark compare benchmarks/rules.json benchmarks/base-model.json
+
+# 9. Prepare the future training set (not trained on in this milestone)
+tokenleak dataset prepare-training datasets/splits/train.jsonl \
+  --output datasets/training/train.jsonl
 ```
 
 Repeat steps 1-2 across many sessions to build up volume before splitting.
-See docs/BENCHMARK.md for what the benchmark measures, its known
-limitations, and the rules that keep it honest (never tune against the test
-split, never turn a heuristic label into ground truth automatically, etc).
+See docs/BENCHMARK.md for what each benchmark measures, known limitations,
+and the rules that keep them honest (never tune against the test split,
+never turn a heuristic label into ground truth automatically, etc), and
+docs/MODELS.md for the base-model layer specifically.
 
 ## Privacy and redaction
 

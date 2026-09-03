@@ -1,0 +1,57 @@
+{
+  "system": {
+    "name": "deterministic_tokenleak",
+    "mode": "stored_prediction"
+  },
+  "dataset": {
+    "records": 20,
+    "verified_examples": 18,
+    "sessions": 12
+  },
+  "labels": {
+    "retry_storm": {
+      "precision": 0.9,
+      "recall": 0.8,
+      "f1": 0.8471,
+      "support": 5
+    },
+    "duplicate_tool_call": {
+      "precision": 0.75,
+      "recall": 0.6,
+      "f1": 0.6667,
+      "support": 5
+    },
+    "context_bloat": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 3
+    },
+    "runaway_loop": {
+      "precision": 0.5,
+      "recall": 0.5,
+      "f1": 0.5,
+      "support": 2
+    },
+    "excessive_output": {
+      "precision": 0.6667,
+      "recall": 0.6667,
+      "f1": 0.6667,
+      "support": 3
+    },
+    "normal": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "support": 0
+    }
+  },
+  "macro": {
+    "precision": 0.7633,
+    "recall": 0.7133,
+    "f1": 0.7361
+  },
+  "accuracy": 0.7222,
+  "confusion_matrix": {},
+  "warnings": []
+}

@@ -1,6 +1,31 @@
 # Changelog
 
 ## Unreleased
+- Add `tokenleak model check`/`classify`/`benchmark` — a local base-model inference
+  and evaluation layer (Ollama, over localhost HTTP only, stdlib `urllib`, no new
+  dependency). `check` reports runtime/model availability without ever downloading or
+  starting anything; `classify` debugs one dataset record; `benchmark` scores a base
+  model against human-reviewed ground truth using the exact same metrics as
+  `tokenleak benchmark`. **No TokenLeak model has been fine-tuned** — this evaluates
+  an existing, unmodified small model only.
+- Add `tokenleak.models` package: `BaseModelRunner` (runtime-agnostic
+  `check()`/`classify()` interface), `OllamaRunner`, leakage-safe prompt/input
+  building (`prompts.py` — strips `candidate_label`/`verified_label`/`review_status`/
+  `human_verified`/evidence/`window_id`/etc. before anything reaches a model prompt),
+  and robust response parsing that never crashes on a malformed response and never
+  silently coerces an unsupported label.
+- Add `tokenleak benchmark compare` — side-by-side comparison of two or more saved
+  benchmark JSON results (deterministic and/or base-model), designed to extend to a
+  future fine-tuned TokenLeak model with no schema change.
+- Add `tokenleak dataset quality` — transparent dataset quality checks (label
+  support/imbalance, duplicate and near-identical window IDs, missing event windows
+  or features, session concentration) with no single opaque "quality score."
+- Add `tokenleak dataset prepare-training` — converts benchmark-ready records into a
+  supervised training format (`canonical` or chat `messages`), independent of
+  benchmark metadata, built on the same leakage-safe input builder the model layer
+  uses for inference so the two can never silently drift apart.
+- Add `docs/MODELS.md` documenting the model layer, and update `docs/BENCHMARK.md`,
+  `docs/DATASET.md`, and `docs/ARCHITECTURE.md` accordingly.
 - Add `tokenleak goal` — evaluates whether usage can hit a target cost (`--max-cost`,
   `--monthly-budget`, or `--target-reduction`) and ranks deterministic savings
   opportunities (context bloat, expensive model concentration, repeated requests,
